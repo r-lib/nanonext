@@ -1,5 +1,9 @@
 # nanonext (development version)
 
+#### Updates
+
+* Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.
+
 # nanonext 1.10.4
 
 #### Updates

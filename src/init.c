@@ -203,6 +203,7 @@ static const R_CallMethodDef callMethods[] = {
 };
 
 void attribute_visible R_init_nanonext(DllInfo* dll) {
+  nng_init_set_parameter(NNG_INIT_MAX_TASK_THREADS, 4);
   RegisterSymbols();
   PreserveObjects();
   nano_list_do(INIT, NULL);
