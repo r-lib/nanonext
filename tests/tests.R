@@ -1,16 +1,104 @@
 # minitest - a minimal testing framework v0.0.5 --------------------------------
 test_library <- function(package) library(package = package, character.only = TRUE)
-test_true <- function(x) invisible(isTRUE(x) || {print(x); stop("the above was returned instead of TRUE")})
-test_false <- function(x) invisible(isFALSE(x) || {print(x); stop("the above was returned instead of FALSE")})
-test_null <- function(x) invisible(is.null(x) || {print(x); stop("the above was returned instead of NULL")})
-test_notnull <- function(x) invisible(!is.null(x) || stop("returns NULL when expected to be not NULL"))
-test_zero <- function(x) invisible(x == 0L || {print(x); stop("the above was returned instead of 0L")})
-test_type <- function(type, x) invisible(typeof(x) == type || {stop("object of type '", typeof(x), "' was returned instead of '", type, "'")})
-test_class <- function(class, x) invisible(inherits(x, class) || {stop("object of class '", paste(class(x), collapse = ", "), "' was returned instead of '", class, "'")})
-test_equal <- function(a, b) invisible(a == b || {print(a); print(b); stop("the above expressions were not equal")})
-test_identical <- function(a, b) invisible(identical(a, b) || {print(a); print(b); stop("the above expressions were not identical")})
-test_print <- function(x) invisible(is.character(capture.output(print(x))) || stop("print output of expression cannot be captured as a character value"))
-test_error <- function(x, containing = "") invisible(inherits(x <- tryCatch(x, error = identity), "error") && grepl(containing, x[["message"]], fixed = TRUE) || stop("Expected error message containing: ", containing, "\nActual error message: ", x[["message"]]))
+test_true <- function(x) {
+  invisible(
+    isTRUE(x) ||
+      {
+        print(x)
+        stop("the above was returned instead of TRUE")
+      }
+  )
+}
+test_false <- function(x) {
+  invisible(
+    isFALSE(x) ||
+      {
+        print(x)
+        stop("the above was returned instead of FALSE")
+      }
+  )
+}
+test_null <- function(x) {
+  invisible(
+    is.null(x) ||
+      {
+        print(x)
+        stop("the above was returned instead of NULL")
+      }
+  )
+}
+test_notnull <- function(x) {
+  invisible(!is.null(x) || stop("returns NULL when expected to be not NULL"))
+}
+test_zero <- function(x) {
+  invisible(
+    x == 0L ||
+      {
+        print(x)
+        stop("the above was returned instead of 0L")
+      }
+  )
+}
+test_type <- function(type, x) {
+  invisible(
+    typeof(x) == type ||
+      {
+        stop("object of type '", typeof(x), "' was returned instead of '", type, "'")
+      }
+  )
+}
+test_class <- function(class, x) {
+  invisible(
+    inherits(x, class) ||
+      {
+        stop(
+          "object of class '",
+          paste(class(x), collapse = ", "),
+          "' was returned instead of '",
+          class,
+          "'"
+        )
+      }
+  )
+}
+test_equal <- function(a, b) {
+  invisible(
+    a == b ||
+      {
+        print(a)
+        print(b)
+        stop("the above expressions were not equal")
+      }
+  )
+}
+test_identical <- function(a, b) {
+  invisible(
+    identical(a, b) ||
+      {
+        print(a)
+        print(b)
+        stop("the above expressions were not identical")
+      }
+  )
+}
+test_print <- function(x) {
+  invisible(
+    is.character(capture.output(print(x))) ||
+      stop("print output of expression cannot be captured as a character value")
+  )
+}
+test_error <- function(x, containing = "") {
+  invisible(
+    inherits(x <- tryCatch(x, error = identity), "error") &&
+      grepl(containing, x[["message"]], fixed = TRUE) ||
+      stop(
+        "Expected error message containing: ",
+        containing,
+        "\nActual error message: ",
+        x[["message"]]
+      )
+  )
+}
 NOT_CRAN <- Sys.getenv("NOT_CRAN") == "true"
 # ------------------------------------------------------------------------------
 
@@ -85,10 +173,14 @@ test_class("errorValue", call_aio(raio)$data)
 test_class("errorValue", raio$data)
 test_zero(pipe_id(raio))
 r <- n$send(data.frame(), block = FALSE)
-if (r == 8L) r <- n$send(data.frame(), block = 500L)
+if (r == 8L) {
+  r <- n$send(data.frame(), block = 500L)
+}
 test_zero(r)
 r <- n1$recv(block = FALSE)
-if (is_error_value(r)) r <- n1$recv(block = 500)
+if (is_error_value(r)) {
+  r <- n1$recv(block = 500)
+}
 test_class("data.frame", r)
 test_zero(n1$send(c("test", "", "spec"), mode = "raw", block = 500))
 test_identical(n$recv("character", block = 500), c("test", "", "spec"))
@@ -98,9 +190,13 @@ test_zero(n1$send(c("keep", "", ""), mode = "raw", block = 500))
 test_identical(n$recv("character", block = 500), c("keep", "", ""))
 test_zero(n$send(1:5, mode = "raw"))
 test_equal(length(n1$recv("integer", block = 500)), 5L)
-test_true(is_aio(saio <- n1$send_aio(paste(replicate(5, random(1e3L)), collapse = ""), mode = 1L, timeout = 900)))
+test_true(is_aio(
+  saio <- n1$send_aio(paste(replicate(5, random(1e3L)), collapse = ""), mode = 1L, timeout = 900)
+))
 test_print(saio)
-if (later) test_null(.keep(saio, new.env()))
+if (later) {
+  test_null(.keep(saio, new.env()))
+}
 test_class("sendAio", call_aio(saio))
 test_zero(saio$result)
 test_error(n$send("wrong mode", mode = "none"), "mode")
@@ -132,7 +228,7 @@ test_true(is_nul_byte(suppressWarnings(call_aio_(rraio)$data)))
 test_class("sendAio", sraio <- n$send_aio(as.raw(1L), mode = 2L, timeout = 500))
 test_class("recvAio", rraio <- n1$recv_aio(mode = "raw", timeout = 500))
 test_type("raw", call_aio(rraio)$data)
-test_class("sendAio", sraio <- n$send_aio(c(1+2i, 4+3i), mode = "raw", timeout = 500))
+test_class("sendAio", sraio <- n$send_aio(c(1 + 2i, 4 + 3i), mode = "raw", timeout = 500))
 test_class("recvAio", rraio <- n1$recv_aio(mode = "complex", timeout = 500))
 test_type("complex", call_aio(rraio)$data)
 test_class("sendAio", sraio <- n$send_aio(5, mode = "raw", timeout = 500))
@@ -205,7 +301,10 @@ test_zero(cv_reset(cv))
 test_zero(cv_value(cv))
 
 test_class("nanoObject", req <- nano("req", listen = "inproc://testing"))
-test_class("nanoSocket", rep <- socket("rep", dial = "inproc://testing", listen = "inproc://testing2"))
+test_class(
+  "nanoSocket",
+  rep <- socket("rep", dial = "inproc://testing", listen = "inproc://testing2")
+)
 test_print(rep)
 test_equal(stat(rep, "dialers"), 1)
 test_equal(stat(rep, "protocol"), "rep")
@@ -241,7 +340,7 @@ test_class("recvAio", craio <- recv_aio(ctx, mode = 8L, timeout = 500))
 test_type("raw", res <- collect_aio(craio))
 test_type("list", unserialize(res[9:length(res)]))
 test_false(.mark(FALSE))
-test_zero(req$send("context test", mode ="raw", block = 500))
+test_zero(req$send("context test", mode = "raw", block = 500))
 test_equal(recv(ctx, mode = "string", block = 500), "context test")
 test_type("integer", req$send(data.frame(), mode = "serial", block = 500))
 test_class("recvAio", msg <- recv_aio(ctx, mode = "serial", timeout = 500))
@@ -267,15 +366,40 @@ test_zero(req$send(serialize(NULL, NULL, ascii = TRUE), mode = 2L, block = 500))
 test_null(call_aio(recv_aio(ctx, mode = 1L, timeout = 500))[["value"]])
 test_class("sendAio", saio <- send_aio(ctx, as.raw(1L), mode = 2L, timeout = 500))
 test_identical(req$recv(mode = 8L, block = 500), as.raw(1L))
-test_class("recvAio", rek <- request(req$context, c(1+3i, 4+2i), send_mode = 2L, recv_mode = "complex", timeout = 500))
+test_class(
+  "recvAio",
+  rek <- request(
+    req$context,
+    c(1 + 3i, 4 + 2i),
+    send_mode = 2L,
+    recv_mode = "complex",
+    timeout = 500
+  )
+)
 test_zero(reply(ctx, execute = identity, recv_mode = 3L, send_mode = "raw", timeout = 500))
 test_type("complex", call_aio(rek)[["data"]])
-test_class("recvAio", rek <- request(req$context, c(1+3i, 4+2i), send_mode = "serial", recv_mode = "serial", timeout = 500))
+test_class(
+  "recvAio",
+  rek <- request(
+    req$context,
+    c(1 + 3i, 4 + 2i),
+    send_mode = "serial",
+    recv_mode = "serial",
+    timeout = 500
+  )
+)
 test_zero(reply(ctx, execute = identity, recv_mode = 1L, send_mode = 1L, timeout = 500))
 test_type("complex", call_aio(rek)[["data"]])
 test_type("integer", rek[["aio"]])
 
-test_type("list", cfg <- serial_config(class = c("invalid", "custom"), sfunc = list(identity, function(x) raw(1L)), ufunc = list(identity, as.integer)))
+test_type(
+  "list",
+  cfg <- serial_config(
+    class = c("invalid", "custom"),
+    sfunc = list(identity, function(x) raw(1L)),
+    ufunc = list(identity, as.integer)
+  )
+)
 opt(req$socket, "serial") <- cfg
 opt(rep, "serial") <- cfg
 custom <- list(`class<-`(new.env(), "custom"), new.env())
@@ -284,23 +408,33 @@ test_type("integer", recv(rep, block = 500)[[1L]])
 custom <- list(`class<-`(new.env(), "unused"), new.env())
 test_zero(send(req$socket, custom, mode = "serial", block = 500))
 test_type("list", recv(rep, block = 500))
-cfg <- serial_config("custom", function(x) as.raw(length(x)), function(x) lapply(seq_len(as.integer(x)), new.env))
+cfg <- serial_config("custom", function(x) as.raw(length(x)), function(x) {
+  lapply(seq_len(as.integer(x)), new.env)
+})
 test_type("list", cfg)
 opt(req$socket, "serial") <- cfg
 opt(rep, "serial") <- cfg
 test_zero(send(rep, custom, block = 500))
 test_type("list", recv(req$socket, mode = 1L, block = 500))
-cfg <- serial_config(c("error_env", "string_class"), list(function(x) stop("serialization failue"), function(x) "serialized string"), list(function(x) stop(), function(x) stop()))
+cfg <- serial_config(
+  c("error_env", "string_class"),
+  list(function(x) stop("serialization failue"), function(x) "serialized string"),
+  list(function(x) stop(), function(x) stop())
+)
 opt(req$socket, "serial") <- cfg
 test_error(send(req$socket, `class<-`(new.env(), "error_env"), block = 500), "serialization failue")
 test_error(send(req$socket, `class<-`(new.env(), "string_class"), block = 500), "string_class")
 opt(req$socket, "serial") <- cfg
 opt(req$socket, "serial") <- list()
 opt(rep, "serial") <- list()
-capture_message <- function(expr) {  # divert expected stderr output, e.g. from erroring unserialization hooks
+capture_message <- function(expr) {
+  # divert expected stderr output, e.g. from erroring unserialization hooks
   con <- file(tempfile(), open = "wt")
   sink(con, type = "message")
-  on.exit({sink(type = "message"); close(con)})
+  on.exit({
+    sink(type = "message")
+    close(con)
+  })
   expr
 }
 cfg <- serial_config("ufunc_error", function(x) raw(1L), function(x) stop("hook failure"))
@@ -309,7 +443,12 @@ opt(rep, "serial") <- cfg
 test_zero(send(req$socket, `class<-`(new.env(), "ufunc_error"), mode = "serial", block = 500))
 capture_message(test_class("errorValue", res <- recv(rep, mode = "serial", block = 500)))
 test_equal(res, 1000L)
-test_zero(send(req$socket, list(`class<-`(new.env(), "ufunc_error"), "ok"), mode = "serial", block = 500))
+test_zero(send(
+  req$socket,
+  list(`class<-`(new.env(), "ufunc_error"), "ok"),
+  mode = "serial",
+  block = 500
+))
 capture_message(test_type("list", res <- recv(rep, mode = "serial", block = 500)))
 test_class("errorValue", res[[1L]])
 test_equal(res[[1L]], 1000L)
@@ -319,13 +458,19 @@ test_equal(recv(rep, mode = "serial", block = 500), "next message")
 opt(req$socket, "serial") <- list()
 opt(rep, "serial") <- list()
 test_error(serial_config(1L, identity, identity), "must be a character vector")
-test_error(serial_config(c("custom", "custom2"), list(identity), list(identity)), "must all be the same length")
+test_error(
+  serial_config(c("custom", "custom2"), list(identity), list(identity)),
+  "must all be the same length"
+)
 test_error(serial_config("custom", "func1", "func2"), "must be a function or list of functions")
 test_error(serial_config("custom", identity, "func2"), "must be a function or list of functions")
 test_error(opt(rep, "wrong") <- cfg, "not supported")
 test_error(opt(rep, "serial") <- pairlist(a = 1L), "not supported")
 
-test_class("recvAio", cs <- request(req$context, "test", send_mode = "serial", cv = cv, timeout = 500, id = TRUE))
+test_class(
+  "recvAio",
+  cs <- request(req$context, "test", send_mode = "serial", cv = cv, timeout = 500, id = TRUE)
+)
 test_notnull(cs$data)
 test_type("externalptr", ctxn <- .context(rep))
 test_class("recvAio", cr <- recv_aio(ctxn, mode = 8L, cv = cv, timeout = 500))
@@ -398,9 +543,15 @@ test_type("externalptr", cv %~>% cv3)
 test_error("a" %~>% cv3, "valid Condition Variable")
 test_error(cv3 %~>% "a", "valid Condition Variable")
 
-test_class("nanoObject", surv <- nano(protocol = "surveyor", listen = "inproc://sock1", dial = "inproc://sock2"))
+test_class(
+  "nanoObject",
+  surv <- nano(protocol = "surveyor", listen = "inproc://sock1", dial = "inproc://sock2")
+)
 test_print(surv)
-test_class("nanoObject", resp <- nano(protocol = "respondent", listen = "inproc://sock2", dial = "inproc://sock1"))
+test_class(
+  "nanoObject",
+  resp <- nano(protocol = "respondent", listen = "inproc://sock2", dial = "inproc://sock1")
+)
 test_zero(pipe_notify(surv$socket, cv, add = TRUE, remove = TRUE, flag = TRUE))
 surv$dialer <- NULL
 test_type("externalptr", surv$dialer[[1L]])
@@ -444,8 +595,12 @@ test_zero(send(poly, "two", block = 500, pipe = pipes[2L]))
 test_type("integer", send(poly, "two", block = FALSE, pipe = pipes[2L]))
 test_type("character", recv(poly1, block = 500))
 test_type("character", recv(poly2, block = 500))
-while (!is_error_value(recv(poly1, block = 100))) invisible()
-while (!is_error_value(recv(poly2, block = 100))) invisible()
+while (!is_error_value(recv(poly1, block = 100))) {
+  invisible()
+}
+while (!is_error_value(recv(poly2, block = 100))) {
+  invisible()
+}
 test_zero(reap(poly2))
 test_zero(reap(poly1))
 test_true(wait(cv))
@@ -493,39 +648,98 @@ test_error(socket(listen = "test"), "argument")
 
 test_type("list", ncurl("http://www.cam.ac.uk/"))
 test_type("list", res <- ncurl("http://www.cam.ac.uk/", follow = FALSE, response = TRUE))
-if (res$status == 301L) test_true(length(res$headers) > 1L)
+if (res$status == 301L) {
+  test_true(length(res$headers) > 1L)
+}
 test_type("list", ncurl("http://www.cam.ac.uk/", follow = TRUE))
-test_type("list", ncurl("https://postman-echo.com/post", convert = FALSE, method = "POST", headers = c(`Content-Type` = "application/octet-stream"), data = as.raw(1L), response = c("Date", "Server"), timeout = 3000))
+test_type(
+  "list",
+  ncurl(
+    "https://postman-echo.com/post",
+    convert = FALSE,
+    method = "POST",
+    headers = c(`Content-Type` = "application/octet-stream"),
+    data = as.raw(1L),
+    response = c("Date", "Server"),
+    timeout = 3000
+  )
+)
 test_class("errorValue", ncurl("http")$data)
 test_class("recvAio", haio <- ncurl_aio("http://www.cam.ac.uk/", timeout = 3000L))
 test_true(is_aio(haio))
 test_type("integer", call_aio(haio)$status)
-test_class("ncurlAio", haio <- ncurl_aio("https://www.cam.ac.uk/", convert = FALSE, response = "server", timeout = 3000L))
+test_class(
+  "ncurlAio",
+  haio <- ncurl_aio("https://www.cam.ac.uk/", convert = FALSE, response = "server", timeout = 3000L)
+)
 test_notnull(haio$status)
-if (call_aio(haio)$status == 200L) test_notnull(haio$headers)
-test_class("ncurlAio", put1 <- ncurl_aio("https://postman-echo.com/put", method = "PUT", headers = list(`Content-Type` = "text/plain", Authorization = "Bearer token"), data = "test", response = TRUE, timeout = 3000L))
+if (call_aio(haio)$status == 200L) {
+  test_notnull(haio$headers)
+}
+test_class(
+  "ncurlAio",
+  put1 <- ncurl_aio(
+    "https://postman-echo.com/put",
+    method = "PUT",
+    headers = list(`Content-Type` = "text/plain", Authorization = "Bearer token"),
+    data = "test",
+    response = TRUE,
+    timeout = 3000L
+  )
+)
 test_print(put1)
 test_type("integer", call_aio_(put1)$status)
-if (put1$status == 200L) test_notnull(put1$headers)
-if (put1$status == 200L) test_notnull(put1$data)
+if (put1$status == 200L) {
+  test_notnull(put1$headers)
+}
+if (put1$status == 200L) {
+  test_notnull(put1$data)
+}
 test_null(stop_aio(put1))
 test_false(stop_request(put1))
 test_class("ncurlAio", haio <- ncurl_aio("https://i.i"))
 test_class("errorValue", call_aio(haio)$data)
 test_print(haio$data)
 test_class("ncurlAio", ncaio <- ncurl_aio("https://nanonext.r-lib.org/reference/figures/logo.png"))
-if (suppressWarnings(call_aio(ncaio)$status == 200L)) test_type("raw", ncaio$data)
+if (suppressWarnings(call_aio(ncaio)$status == 200L)) {
+  test_type("raw", ncaio$data)
+}
 test_class("errorValue", ncurl_aio("http")$data)
-sess <- ncurl_session("https://postman-echo.com/post", method = "POST", headers = c(`Content-Type` = "text/plain"), data = "test", response = c("date", "Server"), timeout = 3000L)
+sess <- ncurl_session(
+  "https://postman-echo.com/post",
+  method = "POST",
+  headers = c(`Content-Type` = "text/plain"),
+  data = "test",
+  response = c("date", "Server"),
+  timeout = 3000L
+)
 test_true(is_ncurl_session(sess) || is_error_value(sess))
-if (is_ncurl_session(sess)) test_equal(length(transact(sess)), 3L)
-if (is_ncurl_session(sess)) test_zero(close(sess))
-if (is_ncurl_session(sess)) test_equal(suppressWarnings(close(sess)), 7L)
-sess <- ncurl_session("https://postman-echo.com/post", convert = FALSE, method = "POST", headers = c(`Content-Type` = "text/plain"), timeout = 3000)
+if (is_ncurl_session(sess)) {
+  test_equal(length(transact(sess)), 3L)
+}
+if (is_ncurl_session(sess)) {
+  test_zero(close(sess))
+}
+if (is_ncurl_session(sess)) {
+  test_equal(suppressWarnings(close(sess)), 7L)
+}
+sess <- ncurl_session(
+  "https://postman-echo.com/post",
+  convert = FALSE,
+  method = "POST",
+  headers = c(`Content-Type` = "text/plain"),
+  timeout = 3000
+)
 test_true(is_ncurl_session(sess) || is_error_value(sess))
-if (is_ncurl_session(sess)) test_equal(length(transact(sess)), 3L)
-if (is_ncurl_session(sess)) test_zero(close(sess))
-if (is_ncurl_session(sess)) test_equal(transact(sess)$data, 7L)
+if (is_ncurl_session(sess)) {
+  test_equal(length(transact(sess)), 3L)
+}
+if (is_ncurl_session(sess)) {
+  test_zero(close(sess))
+}
+if (is_ncurl_session(sess)) {
+  test_equal(transact(sess)$data, 7L)
+}
 sess_all <- ncurl_session("https://postman-echo.com/get", response = TRUE, timeout = 3000L)
 test_true(is_ncurl_session(sess_all) || is_error_value(sess_all))
 if (is_ncurl_session(sess_all)) {
@@ -576,34 +790,85 @@ test_error(random("test"), "integer")
 test_error(parse_url("tcp:/"), "argument")
 test_equal(parse_url("://missing/scheme")["scheme"], "")
 test_equal(parse_url("tcp://")["port"], "")
-for (i in c(100:103, 200:208, 226, 300:308, 400:426, 428:431, 451, 500:511, 600))
+for (i in c(100:103, 200:208, 226, 300:308, 400:426, 428:431, 451, 500:511, 600)) {
   test_type("character", status_code(i))
+}
 
-s <- tryCatch(stream(dial = "wss://echo.websocket.org/", textframes = TRUE), error = function(e) NULL)
-if (is_nano(s)) test_notnull(recv(s, block = 500L))
-if (is_nano(s)) test_type("character", opt(s, "ws:response-headers"))
-if (is_nano(s)) test_error(opt(s, "ws:request-headers") <- "test\n", 24)
-if (is_nano(s)) test_type("integer", send(s, c("message1", "test"), block = 500L))
-if (is_nano(s)) test_notnull(recv(s, block = FALSE))
-if (is_nano(s)) test_type("integer", send(s, "message2", block = FALSE))
-if (is_nano(s)) test_notnull(suppressWarnings(recv(s, mode = 9L, block = 100)))
-if (is_nano(s)) test_type("integer", send(s, 2L, block = 500))
-if (is_nano(s)) test_class("recvAio", sr <- recv_aio(s, mode = "integer", timeout = 500L))
-if (is_nano(s)) test_notnull(suppressWarnings(call_aio(sr)[["data"]]))
-if (is_nano(s)) test_null(stop_aio(sr))
-if (is_nano(s)) test_class("sendAio", ss <- send_aio(s, "async", timeout = 500L))
-if (is_nano(s)) test_type("integer", ss[])
-if (is_nano(s)) test_null(stop_aio(ss))
-if (is_nano(s)) test_type("integer", send(s, 12.56, mode = "raw", block = 500L))
-if (is_nano(s)) test_class("recvAio", sr <- recv_aio(s, mode = "double", timeout = 500L, cv = cv))
-if (is_nano(s)) test_notnull(suppressWarnings(call_aio_(sr)[["data"]]))
-if (is_nano(s)) test_true(cv_value(cv) > 0L)
-if (is_nano(s)) test_type("character", opt(s, "ws:request-headers"))
-if (is_nano(s)) test_notnull(opt(s, "tcp-nodelay") <- FALSE)
-if (is_nano(s)) test_error(opt(s, "none"), "supported")
-if (is_nano(s)) test_error(`opt<-`(s, "none", list()), "supported")
-if (is_nano(s)) test_print(s)
-if (is_nano(s)) test_type("integer", close(s))
+s <- tryCatch(stream(dial = "wss://echo.websocket.org/", textframes = TRUE), error = function(e) {
+  NULL
+})
+if (is_nano(s)) {
+  test_notnull(recv(s, block = 500L))
+}
+if (is_nano(s)) {
+  test_type("character", opt(s, "ws:response-headers"))
+}
+if (is_nano(s)) {
+  test_error(opt(s, "ws:request-headers") <- "test\n", 24)
+}
+if (is_nano(s)) {
+  test_type("integer", send(s, c("message1", "test"), block = 500L))
+}
+if (is_nano(s)) {
+  test_notnull(recv(s, block = FALSE))
+}
+if (is_nano(s)) {
+  test_type("integer", send(s, "message2", block = FALSE))
+}
+if (is_nano(s)) {
+  test_notnull(suppressWarnings(recv(s, mode = 9L, block = 100)))
+}
+if (is_nano(s)) {
+  test_type("integer", send(s, 2L, block = 500))
+}
+if (is_nano(s)) {
+  test_class("recvAio", sr <- recv_aio(s, mode = "integer", timeout = 500L))
+}
+if (is_nano(s)) {
+  test_notnull(suppressWarnings(call_aio(sr)[["data"]]))
+}
+if (is_nano(s)) {
+  test_null(stop_aio(sr))
+}
+if (is_nano(s)) {
+  test_class("sendAio", ss <- send_aio(s, "async", timeout = 500L))
+}
+if (is_nano(s)) {
+  test_type("integer", ss[])
+}
+if (is_nano(s)) {
+  test_null(stop_aio(ss))
+}
+if (is_nano(s)) {
+  test_type("integer", send(s, 12.56, mode = "raw", block = 500L))
+}
+if (is_nano(s)) {
+  test_class("recvAio", sr <- recv_aio(s, mode = "double", timeout = 500L, cv = cv))
+}
+if (is_nano(s)) {
+  test_notnull(suppressWarnings(call_aio_(sr)[["data"]]))
+}
+if (is_nano(s)) {
+  test_true(cv_value(cv) > 0L)
+}
+if (is_nano(s)) {
+  test_type("character", opt(s, "ws:request-headers"))
+}
+if (is_nano(s)) {
+  test_notnull(opt(s, "tcp-nodelay") <- FALSE)
+}
+if (is_nano(s)) {
+  test_error(opt(s, "none"), "supported")
+}
+if (is_nano(s)) {
+  test_error(`opt<-`(s, "none", list()), "supported")
+}
+if (is_nano(s)) {
+  test_print(s)
+}
+if (is_nano(s)) {
+  test_type("integer", close(s))
+}
 
 test_equal(nanonext:::.DollarNames.ncurlAio(NULL, "sta"), "status")
 test_equal(nanonext:::.DollarNames.recvAio(NULL, "dat"), "data")
@@ -693,8 +958,13 @@ test_class("errorValue", call_aio(ncurl_aio("https://www.cam.ac.uk/", tls = tls)
 test_error(ncurl_session("https://www.cam.ac.uk/", tls = cert$client), "not a valid TLS")
 sess <- ncurl_session("https://www.cam.ac.uk/", tls = tls)
 test_true(is_ncurl_session(sess) || is_error_value(sess))
-if (is_ncurl_session(sess)) test_class("errorValue", transact(sess)[["headers"]])
-test_type("externalptr", s <- socket(listen = "tls+tcp://127.0.0.1:0", tls = tls_config(server = cert$server)))
+if (is_ncurl_session(sess)) {
+  test_class("errorValue", transact(sess)[["headers"]])
+}
+test_type(
+  "externalptr",
+  s <- socket(listen = "tls+tcp://127.0.0.1:0", tls = tls_config(server = cert$server))
+)
 test_true(parse_url(s$listener[[1]]$url)[["port"]] > 0L)
 test_type("externalptr", s1 <- socket(dial = s$listener[[1]]$url, tls = tls))
 test_true(suppressWarnings(dial(s, url = "tls+tcp://.", tls = tls)) > 0)
@@ -706,29 +976,79 @@ test_zero(parse_url(s$listener[[1]]$url)[["port"]])
 test_zero(start(s$listener[[1]]))
 test_true(parse_url(s$listener[[1]]$url)[["port"]] > 0L)
 test_zero(close(s))
-if (promises) test_class("nano", s <- socket(listen = "inproc://nanonext"))
-if (promises) test_class("nano", s1 <- socket(dial = "inproc://nanonext"))
-if (promises) test_class("recvAio", r <- recv_aio(s, timeout = 500L))
-if (promises) test_true(promises::is.promise(promises::then(r, identity, identity)))
-if (promises) test_type("integer", send(s1, "promises test\n", block = 500L))
-if (promises) test_class("recvAio", r2 <- recv_aio(s, timeout = 1L))
-if (promises) test_true(promises::is.promising(call_aio(r2)))
-if (promises) test_true(promises::is.promise(promises::then(r2, identity, identity)))
-if (promises) test_true(promises::is.promising(call_aio(r)))
-if (promises) test_type("integer", send(s1, "promises test2\n", block = 500L))
-if (promises) test_true(promises::is.promise(promises::then(call_aio(recv_aio(s, timeout = 500L)), identity, identity)))
-if (promises) test_true(is_aio(n <- ncurl_aio("https://www.cam.ac.uk/", timeout = 3000L)))
-if (promises) test_true(promises::is.promise(promises::then(n, identity, identity)))
-if (promises) test_true(promises::is.promising(call_aio(n)))
-if (promises) test_true(promises::is.promise(promises::as.promise(call_aio(ncurl_aio("https://www.cam.ac.uk/", timeout = 3000L)))))
-if (promises) { run_event_loop(1000); later::run_now() }
-if (promises) test_zero(close(s1))
-if (promises) test_zero(close(s))
-if (promises) { run_event_loop(1000); later::run_now() }
+if (promises) {
+  test_class("nano", s <- socket(listen = "inproc://nanonext"))
+}
+if (promises) {
+  test_class("nano", s1 <- socket(dial = "inproc://nanonext"))
+}
+if (promises) {
+  test_class("recvAio", r <- recv_aio(s, timeout = 500L))
+}
+if (promises) {
+  test_true(promises::is.promise(promises::then(r, identity, identity)))
+}
+if (promises) {
+  test_type("integer", send(s1, "promises test\n", block = 500L))
+}
+if (promises) {
+  test_class("recvAio", r2 <- recv_aio(s, timeout = 1L))
+}
+if (promises) {
+  test_true(promises::is.promising(call_aio(r2)))
+}
+if (promises) {
+  test_true(promises::is.promise(promises::then(r2, identity, identity)))
+}
+if (promises) {
+  test_true(promises::is.promising(call_aio(r)))
+}
+if (promises) {
+  test_type("integer", send(s1, "promises test2\n", block = 500L))
+}
+if (promises) {
+  test_true(promises::is.promise(promises::then(
+    call_aio(recv_aio(s, timeout = 500L)),
+    identity,
+    identity
+  )))
+}
+if (promises) {
+  test_true(is_aio(n <- ncurl_aio("https://www.cam.ac.uk/", timeout = 3000L)))
+}
+if (promises) {
+  test_true(promises::is.promise(promises::then(n, identity, identity)))
+}
+if (promises) {
+  test_true(promises::is.promising(call_aio(n)))
+}
+if (promises) {
+  test_true(promises::is.promise(promises::as.promise(call_aio(ncurl_aio(
+    "https://www.cam.ac.uk/",
+    timeout = 3000L
+  )))))
+}
+if (promises) {
+  run_event_loop(1000)
+  later::run_now()
+}
+if (promises) {
+  test_zero(close(s1))
+}
+if (promises) {
+  test_zero(close(s))
+}
+if (promises) {
+  run_event_loop(1000)
+  later::run_now()
+}
 test_type("character", ip_addr())
 test_type("character", names(ip_addr()))
 test_null(write_stdout(""))
-test_false(identical(get0(".Random.seed"), {.advance(); .Random.seed}))
+test_false(identical(get0(".Random.seed"), {
+  .advance()
+  .Random.seed
+}))
 test_type("integer", .Call(nanonext:::rnng_traverse_precious))
 
 s_str <- socket("pair", listen = "inproc://string_mode_test")
@@ -766,7 +1086,9 @@ test_true(.dispatcher_try_gate(disp))
 test_true(.dispatcher_gate(disp))
 test_null(.dispatcher_wait(disp, 0L))
 
-task_q <- raw(13); task_q[1L] <- as.raw(0x07); task_q[5L] <- as.raw(1L)
+task_q <- raw(13)
+task_q[1L] <- as.raw(0x07)
+task_q[5L] <- as.raw(1L)
 test_zero(send(dhost, task_q, mode = "raw", block = 2000))
 Sys.sleep(0.1)
 test_equal(.dispatcher_info(disp)[3L], 1L)
@@ -783,10 +1105,15 @@ test_zero(send(ddaemon, raw(13), mode = "raw", block = 2000))
 test_type("raw", recv(dhost, mode = "raw", block = 2000))
 test_equal(.dispatcher_info(disp)[5L], 1L)
 
-sync_task <- raw(13); sync_task[1L] <- as.raw(0x07); sync_task[4L] <- as.raw(0x01); sync_task[5L] <- as.raw(80L)
+sync_task <- raw(13)
+sync_task[1L] <- as.raw(0x07)
+sync_task[4L] <- as.raw(0x01)
+sync_task[5L] <- as.raw(80L)
 test_zero(send(dhost, sync_task, mode = "raw", block = 2000))
 test_type("raw", recv(ddaemon, mode = "raw", block = 2000))
-mark_resp <- raw(13); mark_resp[1L] <- as.raw(0x07); mark_resp[4L] <- as.raw(0x01)
+mark_resp <- raw(13)
+mark_resp[1L] <- as.raw(0x07)
+mark_resp[4L] <- as.raw(0x01)
 test_zero(send(ddaemon, mark_resp, mode = "raw", block = 2000))
 test_type("raw", recv(dhost, mode = "raw", block = 2000))
 test_equal(length(recv(ddaemon, mode = "raw", block = 2000)), 0L)
@@ -805,7 +1132,9 @@ test_equal(.dispatcher_info(disp)[1L], 0L)
 test_class("nanoSocket", ddaemon <- socket("poly", dial = durl))
 .dispatcher_wait(disp, 1L)
 test_type("raw", recv(ddaemon, mode = "raw", block = 2000))
-task_busy <- raw(13); task_busy[1L] <- as.raw(0x07); task_busy[5L] <- as.raw(2L)
+task_busy <- raw(13)
+task_busy[1L] <- as.raw(0x07)
+task_busy[5L] <- as.raw(2L)
 test_zero(send(dhost, task_busy, mode = "raw", block = 2000))
 test_type("raw", recv(ddaemon, mode = "raw", block = 2000))
 test_zero(close(ddaemon))
@@ -832,7 +1161,9 @@ opt(dhost, "req:resend-time") <- 0L
 test_type("externalptr", disp <- .dispatcher_start(durl, durld, NULL, NULL, dseed, 0.000001, dcv))
 test_equal(.dispatcher_capacity(disp)[["used"]], 0)
 test_true(.dispatcher_try_gate(disp))
-task_q <- raw(13); task_q[1L] <- as.raw(0x07); task_q[5L] <- as.raw(1L)
+task_q <- raw(13)
+task_q[1L] <- as.raw(0x07)
+task_q[5L] <- as.raw(1L)
 test_zero(send(dhost, task_q, mode = "raw", block = 2000))
 Sys.sleep(0.1)
 test_true(.dispatcher_capacity(disp)[["used"]] > 0)
@@ -879,7 +1210,8 @@ if (NOT_CRAN) {
   certfile <- tempfile()
   cat(cert$server, file = certfile, sep = "\n")
   certfile <- gsub("\\", "/", certfile, fixed = TRUE)
-  stream_code <- sprintf('
+  stream_code <- sprintf(
+    '
     library(nanonext)
     s <- stream(listen = "tcp://127.0.0.1:25555")
     msg <- recv(s, mode = "character", block = 2000)
@@ -892,10 +1224,15 @@ if (NOT_CRAN) {
     s <- stream(listen = "wss://127.0.0.1:25555/secure", tls = tls, textframes = TRUE)
     Sys.sleep(0.1)
     close(s)
-  ', certfile)
+  ',
+    certfile
+  )
   script <- tempfile(fileext = ".R")
   writeLines(stream_code, script)
-  Rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  Rscript <- file.path(
+    R.home("bin"),
+    if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
+  )
   system2(Rscript, script, wait = FALSE, stdout = FALSE, stderr = FALSE)
   Sys.sleep(0.5)
   s <- tryCatch(stream(dial = "tcp://127.0.0.1:25555", buffer = 1024L), error = identity)
@@ -912,7 +1249,10 @@ if (NOT_CRAN) {
     test_equal(close(s), 7L)
     Sys.sleep(0.3)
     tls <- tls_config(client = cert$client)
-    s <- tryCatch(stream(dial = "wss://127.0.0.1:25555/secure", tls = tls, textframes = TRUE), error = identity)
+    s <- tryCatch(
+      stream(dial = "wss://127.0.0.1:25555/secure", tls = tls, textframes = TRUE),
+      error = identity
+    )
     if (is_nano(s)) {
       test_class("nanoStream", s)
       Sys.sleep(0.1)
@@ -937,38 +1277,67 @@ test_equal(format_sse("Hello", event = "msg"), "event: msg\ndata: Hello\n\n")
 test_equal(format_sse("Hello", id = "1"), "id: 1\ndata: Hello\n\n")
 test_equal(format_sse("Hello", retry = 1000), "retry: 1000\ndata: Hello\n\n")
 test_equal(format_sse("Line1\nLine2"), "data: Line1\ndata: Line2\n\n")
-test_equal(format_sse("test", event = "e", id = "2", retry = 500), "event: e\nid: 2\nretry: 500\ndata: test\n\n")
+test_equal(
+  format_sse("test", event = "e", id = "2", retry = 500),
+  "event: e\nid: 2\nretry: 500\ndata: test\n\n"
+)
 
 if (later && NOT_CRAN) {
-  test_error(http_server("http://127.0.0.1:0", handlers = list(list(type = 99L, path = "/"))), "Invalid argument")
+  test_error(
+    http_server("http://127.0.0.1:0", handlers = list(list(type = 99L, path = "/"))),
+    "Invalid argument"
+  )
   received_headers <- NULL
-  test_class("nanoServer", srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = list(
-      handler("/test", function(req) list(status = 200L, body = "OK")),
-      handler("/api/data", function(req) {
-        list(status = 200L, headers = c("Content-Type" = "application/json"), body = '{"value":42}')
-      }),
-      handler("/headers", function(req) {
-        received_headers <<- req$headers
-        list(status = 200L, body = paste(names(req$headers), collapse = ","))
-      }),
-      handler("/echo-body", function(req) {
-        list(status = 200L, body = req$body)
-      }, method = "POST"),
-      handler("/patch", function(req) {
-        list(status = 200L, body = paste0("patched:", rawToChar(req$body)))
-      }, method = "PATCH"),
-      handler("/error", function(req) stop(simpleError(""))),
-      handler("/api", function(req) list(status = 200L, body = paste("path:", req$uri)), prefix = TRUE),
-      handler("/any", function(req) list(status = 200L, body = req$method), method = "*"),
-      handler("/put", function(req) list(status = 200L, body = "PUT OK"), method = "PUT"),
-      handler("/delete", function(req) list(status = 200L, body = "DELETE OK"), method = "DELETE"),
-      handler("/raw", function(req) list(status = 200L, body = charToRaw("raw response"))),
-      handler("/default-status", function(req) list(body = "no status")),
-      handler("/no-body", function(req) list(status = 204L))
+  test_class(
+    "nanoServer",
+    srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(
+        handler("/test", function(req) list(status = 200L, body = "OK")),
+        handler("/api/data", function(req) {
+          list(
+            status = 200L,
+            headers = c("Content-Type" = "application/json"),
+            body = '{"value":42}'
+          )
+        }),
+        handler("/headers", function(req) {
+          received_headers <<- req$headers
+          list(status = 200L, body = paste(names(req$headers), collapse = ","))
+        }),
+        handler(
+          "/echo-body",
+          function(req) {
+            list(status = 200L, body = req$body)
+          },
+          method = "POST"
+        ),
+        handler(
+          "/patch",
+          function(req) {
+            list(status = 200L, body = paste0("patched:", rawToChar(req$body)))
+          },
+          method = "PATCH"
+        ),
+        handler("/error", function(req) stop(simpleError(""))),
+        handler(
+          "/api",
+          function(req) list(status = 200L, body = paste("path:", req$uri)),
+          prefix = TRUE
+        ),
+        handler("/any", function(req) list(status = 200L, body = req$method), method = "*"),
+        handler("/put", function(req) list(status = 200L, body = "PUT OK"), method = "PUT"),
+        handler(
+          "/delete",
+          function(req) list(status = 200L, body = "DELETE OK"),
+          method = "DELETE"
+        ),
+        handler("/raw", function(req) list(status = 200L, body = charToRaw("raw response"))),
+        handler("/default-status", function(req) list(body = "no status")),
+        handler("/no-body", function(req) list(status = 204L))
+      )
     )
-  ))
+  )
   test_print(srv)
   test_equal(srv$state, "not started")
   test_zero(parse_url(srv$url)[["port"]])
@@ -978,11 +1347,15 @@ if (later && NOT_CRAN) {
   base_url <- srv$url
   Sys.sleep(0.1)
   aio <- ncurl_aio(paste0(base_url, "/test"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "OK")
   aio <- ncurl_aio(paste0(base_url, "/api/data"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, '{"value":42}')
   aio <- ncurl_aio(
@@ -990,7 +1363,9 @@ if (later && NOT_CRAN) {
     headers = c("X-Custom-Header" = "test123", "X-Another-Header" = "value456"),
     timeout = 2000
   )
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_true("X-Custom-Header" %in% names(received_headers))
   test_true("X-Another-Header" %in% names(received_headers))
@@ -998,65 +1373,109 @@ if (later && NOT_CRAN) {
   test_equal(received_headers[["X-Another-Header"]], "value456")
   received_headers <- NULL
   aio <- ncurl_aio(paste0(base_url, "/headers"), headers = list("ignored"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_zero(sum(received_headers == "ignored"))
   aio <- ncurl_aio(paste0(base_url, "/error"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 500L)
   aio <- ncurl_aio(paste0(base_url, "/api/users/123"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "path: /api/users/123")
   aio <- ncurl_aio(paste0(base_url, "/any"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   aio <- ncurl_aio(paste0(base_url, "/any"), method = "POST", timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   aio <- ncurl_aio(paste0(base_url, "/put"), method = "PUT", timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "PUT OK")
   aio <- ncurl_aio(paste0(base_url, "/delete"), method = "DELETE", timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "DELETE OK")
   aio <- ncurl_aio(paste0(base_url, "/raw"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "raw response")
   aio <- ncurl_aio(paste0(base_url, "/default-status"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "no status")
   aio <- ncurl_aio(paste0(base_url, "/no-body"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 204L)
-  aio <- ncurl_aio(paste0(base_url, "/echo-body"), method = "POST",
-                   headers = c("Content-Type" = "text/plain"),
-                   data = "post data", timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  aio <- ncurl_aio(
+    paste0(base_url, "/echo-body"),
+    method = "POST",
+    headers = c("Content-Type" = "text/plain"),
+    data = "post data",
+    timeout = 2000
+  )
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
-  aio <- ncurl_aio(paste0(base_url, "/patch"), method = "PATCH",
-                   headers = c("Content-Type" = "text/plain"),
-                   data = "hello", timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  aio <- ncurl_aio(
+    paste0(base_url, "/patch"),
+    method = "PATCH",
+    headers = c("Content-Type" = "text/plain"),
+    data = "hello",
+    timeout = 2000
+  )
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   aio <- ncurl_aio(paste0(base_url, "/nonexistent"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 404L)
   aio <- ncurl_aio(paste0(base_url, "/put"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 405L)
   raw_get <- function(target) {
     s <- stream(dial = paste0("tcp://", sub("^http://", "", base_url)), buffer = 4096L)
-    send(s, paste0("GET ", target, " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"), block = 2000L)
+    send(
+      s,
+      paste0("GET ", target, " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+      block = 2000L
+    )
     res <- character()
     repeat {
       ra <- recv_aio(s, mode = "character", timeout = 2000L)
-      while (unresolved(ra)) run_event_loop(1000)
+      while (unresolved(ra)) {
+        run_event_loop(1000)
+      }
       chunk <- call_aio(ra)$data
-      if (!is.character(chunk)) break
+      if (!is.character(chunk)) {
+        break
+      }
       res <- c(res, chunk)
     }
     close(s)
@@ -1071,14 +1490,19 @@ if (later && NOT_CRAN) {
 }
 
 if (later && NOT_CRAN) {
-  test_class("nanoServer", srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = handler("/single", function(req) list(status = 200L, body = "single handler"))
-  ))
+  test_class(
+    "nanoServer",
+    srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = handler("/single", function(req) list(status = 200L, body = "single handler"))
+    )
+  )
   test_zero(srv$start())
   Sys.sleep(0.1)
   aio <- ncurl_aio(paste0(srv$url, "/single"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "single handler")
   test_zero(srv$close())
@@ -1088,38 +1512,49 @@ if (later && NOT_CRAN) {
   msgs <- list()
   ws_conn <- NULL
   ws_req <- NULL
-  test_class("nanoServer", srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = list(
-      handler("/", function(req) list(status = 200L, body = "index")),
-      handler_ws(
-        "/ws",
-        on_message = function(ws, data) {
-          msgs <<- c(msgs, list(data))
-          ws$send(data)
-        },
-        on_open = function(ws, req) {
-          ws_conn <<- ws
-          ws_req <<- req
-          msgs <<- c(msgs, list("open"))
-        },
-        on_close = function(ws) { msgs <<- c(msgs, list("close")) },
-        textframes = TRUE
-      ),
-      handler_ws("/ws-reject", function(ws, data) ws$send(data), on_open = function(ws, req) ws$close())
+  test_class(
+    "nanoServer",
+    srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(
+        handler("/", function(req) list(status = 200L, body = "index")),
+        handler_ws(
+          "/ws",
+          on_message = function(ws, data) {
+            msgs <<- c(msgs, list(data))
+            ws$send(data)
+          },
+          on_open = function(ws, req) {
+            ws_conn <<- ws
+            ws_req <<- req
+            msgs <<- c(msgs, list("open"))
+          },
+          on_close = function(ws) {
+            msgs <<- c(msgs, list("close"))
+          },
+          textframes = TRUE
+        ),
+        handler_ws("/ws-reject", function(ws, data) ws$send(data), on_open = function(ws, req) {
+          ws$close()
+        })
+      )
     )
-  ))
+  )
   test_zero(srv$start())
   base_url <- srv$url
   ws_url <- sub("^http", "ws", base_url)
   Sys.sleep(0.1)
   aio <- ncurl_aio(paste0(base_url, "/"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "index")
   ws <- tryCatch(stream(dial = paste0(ws_url, "/ws"), textframes = TRUE), error = identity)
   if (is_nano(ws)) {
-    while (is.null(ws_conn)) run_event_loop(1000)
+    while (is.null(ws_conn)) {
+      run_event_loop(1000)
+    }
     test_class("nanoWsConn", ws_conn)
     test_print(ws_conn)
     test_type("integer", ws_conn$id)
@@ -1131,7 +1566,9 @@ if (later && NOT_CRAN) {
     test_type("character", ws_req$headers)
     test_false(is.null(names(ws_req$headers)))
     test_zero(send(ws, "hello", block = 500))
-    while (length(msgs) < 2L) run_event_loop(1000)
+    while (length(msgs) < 2L) {
+      run_event_loop(1000)
+    }
     reply <- recv(ws, block = 500, mode = "character")
     test_equal(reply, "hello")
     test_zero(ws_conn$send(charToRaw("raw-from-server")))
@@ -1140,7 +1577,9 @@ if (later && NOT_CRAN) {
     test_error(ws_conn$send(123L), "`data` must be raw or character")
     test_error(ws_conn$send(list(a = 1)), "`data` must be raw or character")
     test_zero(close(ws))
-    while (length(msgs) < 3L) run_event_loop(1000)
+    while (length(msgs) < 3L) {
+      run_event_loop(1000)
+    }
     test_equal(msgs[[1]], "open")
     test_equal(msgs[[2]], "hello")
     test_equal(ws_conn$close(), 7L)
@@ -1153,29 +1592,40 @@ if (later && NOT_CRAN) {
     close(ws_reject)
   }
   ws_req <- NULL
-  ws_h <- tryCatch(stream(dial = paste0(ws_url, "/ws"), textframes = TRUE,
-                          headers = c(Authorization = "Bearer testtoken", "X-Custom" = "value1")),
-                   error = identity)
+  ws_h <- tryCatch(
+    stream(
+      dial = paste0(ws_url, "/ws"),
+      textframes = TRUE,
+      headers = c(Authorization = "Bearer testtoken", "X-Custom" = "value1")
+    ),
+    error = identity
+  )
   if (is_nano(ws_h)) {
-    while (is.null(ws_req)) run_event_loop(1000)
+    while (is.null(ws_req)) {
+      run_event_loop(1000)
+    }
     test_equal(ws_req$headers[["Authorization"]], "Bearer testtoken")
     test_equal(ws_req$headers[["X-Custom"]], "value1")
     n_msgs <- length(msgs)
     close(ws_h)
-    while (length(msgs) == n_msgs) run_event_loop(1000)
+    while (length(msgs) == n_msgs) {
+      run_event_loop(1000)
+    }
   }
   test_zero(srv$close())
-  test_error(http_server(url = "http://127.0.0.1:0", handlers = list(
-    handler_ws(paste0("/", strrep("x", 8180)), function(ws, data) ws$send(data))
-  )), "Invalid argument")
+  test_error(
+    http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(handler_ws(paste0("/", strrep("x", 8180)), function(ws, data) ws$send(data)))
+    ),
+    "Invalid argument"
+  )
 }
 
 if (later && NOT_CRAN) {
   gc_srv <- http_server(
     url = "http://127.0.0.1:0",
-    handlers = list(
-      handler("/gc", function(req) list(status = 200L, body = "gc test"))
-    )
+    handlers = list(handler("/gc", function(req) list(status = 200L, body = "gc test")))
   )
   test_zero(gc_srv$start())
   Sys.sleep(0.1)
@@ -1189,35 +1639,53 @@ if (later && NOT_CRAN) {
   wss_tls_server <- tls_config(server = wss_cert$server)
   wss_tls_client <- tls_config(client = wss_cert$client)
   wss_msgs <- list()
-  test_class("nanoServer", wss_srv <- http_server(
-    url = "https://127.0.0.1:0",
-    handlers = list(
-      handler("/secure", function(req) list(status = 200L, body = "secure")),
-      handler_ws(
-        "/wss",
-        on_message = function(ws, data) {
-          wss_msgs <<- c(wss_msgs, list(data))
-          ws$send(paste0("wss:", data))
-        },
-        on_open = function(ws, req) { wss_msgs <<- c(wss_msgs, list("wss_open")) },
-        on_close = function(ws) { wss_msgs <<- c(wss_msgs, list("wss_close")) },
-        textframes = TRUE
-      )
-    ),
-    tls = wss_tls_server
-  ))
+  test_class(
+    "nanoServer",
+    wss_srv <- http_server(
+      url = "https://127.0.0.1:0",
+      handlers = list(
+        handler("/secure", function(req) list(status = 200L, body = "secure")),
+        handler_ws(
+          "/wss",
+          on_message = function(ws, data) {
+            wss_msgs <<- c(wss_msgs, list(data))
+            ws$send(paste0("wss:", data))
+          },
+          on_open = function(ws, req) {
+            wss_msgs <<- c(wss_msgs, list("wss_open"))
+          },
+          on_close = function(ws) {
+            wss_msgs <<- c(wss_msgs, list("wss_close"))
+          },
+          textframes = TRUE
+        )
+      ),
+      tls = wss_tls_server
+    )
+  )
   test_zero(wss_srv$start())
   wss_base_url <- wss_srv$url
   wss_ws_url <- sub("^https", "wss", wss_base_url)
   Sys.sleep(1L)
   wss_aio <- ncurl_aio(paste0(wss_base_url, "/secure"), tls = wss_tls_client, timeout = 2000)
-  while (unresolved(wss_aio)) run_event_loop(1000)
-  if (wss_aio$status == 200L) test_equal(wss_aio$data, "secure")
-  wss_client <- tryCatch(stream(dial = paste0(wss_ws_url, "/wss"), tls = wss_tls_client, textframes = TRUE), error = identity)
+  while (unresolved(wss_aio)) {
+    run_event_loop(1000)
+  }
+  if (wss_aio$status == 200L) {
+    test_equal(wss_aio$data, "secure")
+  }
+  wss_client <- tryCatch(
+    stream(dial = paste0(wss_ws_url, "/wss"), tls = wss_tls_client, textframes = TRUE),
+    error = identity
+  )
   if (is_nano(wss_client)) {
-    while (length(wss_msgs) < 1L) run_event_loop(1000)
+    while (length(wss_msgs) < 1L) {
+      run_event_loop(1000)
+    }
     test_zero(send(wss_client, "secure_hello", block = 500))
-    while (length(wss_msgs) < 2L) run_event_loop(1000)
+    while (length(wss_msgs) < 2L) {
+      run_event_loop(1000)
+    }
     wss_reply <- recv(wss_client, block = 500, mode = "character")
     test_equal(wss_reply, "wss:secure_hello")
     test_zero(close(wss_client))
@@ -1233,23 +1701,32 @@ if (later && NOT_CRAN) {
   upper_msgs <- list()
   conn_ids <- c()
   ws_shutdown_closed <- 0L
-  test_class("nanoServer", multi_ws_srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = list(
-      handler_ws("/echo", function(ws, data) {
-        echo_msgs <<- c(echo_msgs, list(data))
-        ws$send(data)
-      }),
-      handler_ws("/upper", function(ws, data) {
-        upper_msgs <<- c(upper_msgs, list(data))
-        ws$send(toupper(data))
-      }, on_open = function(ws, req) {
-        conn_ids <<- c(conn_ids, ws$id)
-      }, on_close = function(ws) {
-        ws_shutdown_closed <<- ws_shutdown_closed + 1L
-      }, textframes = TRUE)
+  test_class(
+    "nanoServer",
+    multi_ws_srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(
+        handler_ws("/echo", function(ws, data) {
+          echo_msgs <<- c(echo_msgs, list(data))
+          ws$send(data)
+        }),
+        handler_ws(
+          "/upper",
+          function(ws, data) {
+            upper_msgs <<- c(upper_msgs, list(data))
+            ws$send(toupper(data))
+          },
+          on_open = function(ws, req) {
+            conn_ids <<- c(conn_ids, ws$id)
+          },
+          on_close = function(ws) {
+            ws_shutdown_closed <<- ws_shutdown_closed + 1L
+          },
+          textframes = TRUE
+        )
+      )
     )
-  ))
+  )
   test_zero(multi_ws_srv$start())
   test_zero(multi_ws_srv$start())
   base_url <- multi_ws_srv$url
@@ -1260,23 +1737,35 @@ if (later && NOT_CRAN) {
   if (is_nano(ws_echo)) {
     run_event_loop(1000)
     test_zero(send(ws_echo, charToRaw("binary_test"), block = 500))
-    while (length(echo_msgs) < 1L) run_event_loop(1000)
+    while (length(echo_msgs) < 1L) {
+      run_event_loop(1000)
+    }
     echo_reply <- recv(ws_echo, block = 500, mode = "raw")
     test_equal(rawToChar(echo_reply), "binary_test")
     test_zero(close(ws_echo))
     run_event_loop(1000)
   }
 
-  ws_upper1 <- tryCatch(stream(dial = paste0(ws_url, "/upper"), textframes = TRUE), error = identity)
-  ws_upper2 <- tryCatch(stream(dial = paste0(ws_url, "/upper"), textframes = TRUE), error = identity)
+  ws_upper1 <- tryCatch(
+    stream(dial = paste0(ws_url, "/upper"), textframes = TRUE),
+    error = identity
+  )
+  ws_upper2 <- tryCatch(
+    stream(dial = paste0(ws_url, "/upper"), textframes = TRUE),
+    error = identity
+  )
   if (is_nano(ws_upper1) && is_nano(ws_upper2)) {
-    while (length(conn_ids) < 2L) run_event_loop(1000)
+    while (length(conn_ids) < 2L) {
+      run_event_loop(1000)
+    }
     test_equal(length(conn_ids), 2L)
     test_true(conn_ids[1] != conn_ids[2])
 
     test_zero(send(ws_upper1, "hello", block = 500))
     test_zero(send(ws_upper2, "world", block = 500))
-    while (length(upper_msgs) < 2L) run_event_loop(1000)
+    while (length(upper_msgs) < 2L) {
+      run_event_loop(1000)
+    }
     upper_reply1 <- recv(ws_upper1, block = 500, mode = "character")
     upper_reply2 <- recv(ws_upper2, block = 500, mode = "character")
     test_equal(upper_reply1, "HELLO")
@@ -1284,7 +1773,9 @@ if (later && NOT_CRAN) {
 
     test_equal(ws_shutdown_closed, 0L)
     test_zero(multi_ws_srv$close())
-    while (ws_shutdown_closed < 2L) run_event_loop(1000)
+    while (ws_shutdown_closed < 2L) {
+      run_event_loop(1000)
+    }
     test_equal(ws_shutdown_closed, 2L)
 
     close(ws_upper1)
@@ -1305,73 +1796,100 @@ if (later && NOT_CRAN) {
   secret_file <- tempfile()
   writeLines("top secret", secret_file)
 
-  test_class("nanoServer", static_srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = list(
-      handler_file("/single.txt", file.path(static_test_dir, "test.txt")),
-      handler_file("/tree-file", file.path(static_test_dir, "test.txt"), prefix = TRUE),
-      handler_directory("/files", static_test_dir),
-      handler_inline("/inline", "Inline content", content_type = "text/plain"),
-      handler_inline("/tree-inline", "tree inline", content_type = "text/plain", prefix = TRUE),
-      handler_inline("/binary", as.raw(c(0x89, 0x50, 0x4e, 0x47))),
-      handler_redirect("/r301", "/single.txt", status = 301L),
-      handler_redirect("/r302", "/single.txt", status = 302L),
-      handler_redirect("/r303", "/single.txt", status = 303L),
-      handler_redirect("/r307", "/single.txt", status = 307L),
-      handler_redirect("/r308", "/single.txt", status = 308L),
-      handler_redirect("/tree-redir", "/single.txt", status = 302L, prefix = TRUE)
+  test_class(
+    "nanoServer",
+    static_srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(
+        handler_file("/single.txt", file.path(static_test_dir, "test.txt")),
+        handler_file("/tree-file", file.path(static_test_dir, "test.txt"), prefix = TRUE),
+        handler_directory("/files", static_test_dir),
+        handler_inline("/inline", "Inline content", content_type = "text/plain"),
+        handler_inline("/tree-inline", "tree inline", content_type = "text/plain", prefix = TRUE),
+        handler_inline("/binary", as.raw(c(0x89, 0x50, 0x4e, 0x47))),
+        handler_redirect("/r301", "/single.txt", status = 301L),
+        handler_redirect("/r302", "/single.txt", status = 302L),
+        handler_redirect("/r303", "/single.txt", status = 303L),
+        handler_redirect("/r307", "/single.txt", status = 307L),
+        handler_redirect("/r308", "/single.txt", status = 308L),
+        handler_redirect("/tree-redir", "/single.txt", status = 302L, prefix = TRUE)
+      )
     )
-  ))
+  )
   test_zero(static_srv$start())
   base_url <- static_srv$url
   Sys.sleep(0.1)
 
   aio <- ncurl_aio(paste0(base_url, "/single.txt"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(trimws(aio$data), "Hello from file")
 
   aio <- ncurl_aio(paste0(base_url, "/tree-file/extra"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
 
   aio <- ncurl_aio(paste0(base_url, "/files/test.txt"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
 
   aio <- ncurl_aio(paste0(base_url, "/inline"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "Inline content")
 
   aio <- ncurl_aio(paste0(base_url, "/tree-inline/extra"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
   test_equal(aio$data, "tree inline")
 
   aio <- ncurl_aio(paste0(base_url, "/binary"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 200L)
 
   for (code in c(301L, 302L, 303L, 307L, 308L)) {
     aio <- ncurl_aio(paste0(base_url, "/r", code), timeout = 2000)
-    while (unresolved(aio)) run_event_loop(1000)
+    while (unresolved(aio)) {
+      run_event_loop(1000)
+    }
     test_equal(aio$status, code)
   }
 
   aio <- ncurl_aio(paste0(base_url, "/tree-redir/extra"), timeout = 2000)
-  while (unresolved(aio)) run_event_loop(1000)
+  while (unresolved(aio)) {
+    run_event_loop(1000)
+  }
   test_equal(aio$status, 302L)
 
   raw_get <- function(target) {
     s <- stream(dial = paste0("tcp://", sub("^http://", "", base_url)), buffer = 4096L)
-    send(s, paste0("GET ", target, " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"), block = 2000L)
+    send(
+      s,
+      paste0("GET ", target, " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+      block = 2000L
+    )
     res <- character()
     repeat {
       ra <- recv_aio(s, mode = "character", timeout = 2000L)
-      while (unresolved(ra)) run_event_loop(1000)
+      while (unresolved(ra)) {
+        run_event_loop(1000)
+      }
       chunk <- call_aio(ra)$data
-      if (!is.character(chunk)) break
+      if (!is.character(chunk)) {
+        break
+      }
       res <- c(res, chunk)
     }
     close(s)
@@ -1393,62 +1911,63 @@ if (later && NOT_CRAN) {
   stream_conn <- NULL
   stream_closed <- FALSE
   received_methods <- character()
-  test_class("nanoServer", stream_srv <- http_server(
-    url = "http://127.0.0.1:0",
-    handlers = list(
-      handler_stream(
-        "/events",
-        on_request = function(conn, req) {
-          stream_conn <<- conn
-          conn$set_status(200L)
-          conn$set_header("Content-Type", "text/event-stream")
-          conn$set_header("Cache-Control", "no-cache")
-          conn$send(format_sse(data = "connected"))
-        },
-        on_close = function(conn) {
-          stream_closed <<- TRUE
-        }
-      ),
-      handler_stream(
-        "/stream",
-        on_request = function(conn, req) {
+  test_class(
+    "nanoServer",
+    stream_srv <- http_server(
+      url = "http://127.0.0.1:0",
+      handlers = list(
+        handler_stream(
+          "/events",
+          on_request = function(conn, req) {
+            stream_conn <<- conn
+            conn$set_status(200L)
+            conn$set_header("Content-Type", "text/event-stream")
+            conn$set_header("Cache-Control", "no-cache")
+            conn$send(format_sse(data = "connected"))
+          },
+          on_close = function(conn) {
+            stream_closed <<- TRUE
+          }
+        ),
+        handler_stream("/stream", on_request = function(conn, req) {
           received_methods <<- c(received_methods, req$method)
           conn$set_header("Content-Type", "text/plain")
           conn$send(paste0("method:", req$method))
           conn$close()
-        }
-      ),
-      handler_stream(
-        "/prefix-stream",
-        on_request = function(conn, req) {
-          conn$set_header("Content-Type", "text/plain")
-          conn$send(paste0("prefix:", req$uri))
-          conn$close()
-        },
-        prefix = TRUE
-      ),
-      handler_stream(
-        "/multi",
-        on_request = function(conn, req) {
+        }),
+        handler_stream(
+          "/prefix-stream",
+          on_request = function(conn, req) {
+            conn$set_header("Content-Type", "text/plain")
+            conn$send(paste0("prefix:", req$uri))
+            conn$close()
+          },
+          prefix = TRUE
+        ),
+        handler_stream("/multi", on_request = function(conn, req) {
           conn$set_header("Content-Type", "text/plain")
           conn$send("chunk1")
           conn$send("chunk2")
           conn$send("chunk3")
           conn$close()
-        }
+        })
       )
     )
-  ))
+  )
   test_zero(stream_srv$start())
   base_url <- stream_srv$url
   Sys.sleep(0.1)
 
-  sse_client <- tryCatch(stream(dial = paste0("tcp://", sub("^http://", "", base_url), "/events")), error = identity)
+  sse_client <- tryCatch(
+    stream(dial = paste0("tcp://", sub("^http://", "", base_url), "/events")),
+    error = identity
+  )
   if (is_nano(sse_client)) {
-
     http_req <- "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n"
     test_zero(send(sse_client, http_req, block = 500))
-    while (is.null(stream_conn)) run_event_loop(1000)
+    while (is.null(stream_conn)) {
+      run_event_loop(1000)
+    }
 
     test_class("nanoStreamConn", stream_conn)
     test_print(stream_conn)
@@ -1469,7 +1988,9 @@ if (later && NOT_CRAN) {
     test_error(stream_conn$send(list()), "`data` must be raw or character")
 
     test_zero(stream_conn$close())
-    while (!stream_closed) run_event_loop(1000)
+    while (!stream_closed) {
+      run_event_loop(1000)
+    }
     test_true(stream_closed)
 
     test_error(stream_conn$send("after close"), "valid connection")
@@ -1479,22 +2000,30 @@ if (later && NOT_CRAN) {
   }
 
   get_aio <- ncurl_aio(paste0(base_url, "/stream"))
-  while (unresolved(get_aio)) run_event_loop(1000)
+  while (unresolved(get_aio)) {
+    run_event_loop(1000)
+  }
   test_equal(call_aio(get_aio)$status, 200L)
 
   post_aio <- ncurl_aio(paste0(base_url, "/stream"), method = "POST", data = "test")
-  while (unresolved(post_aio)) run_event_loop(1000)
+  while (unresolved(post_aio)) {
+    run_event_loop(1000)
+  }
   test_equal(call_aio(post_aio)$status, 200L)
 
   test_true("GET" %in% received_methods)
   test_true("POST" %in% received_methods)
 
   prefix_aio <- ncurl_aio(paste0(base_url, "/prefix-stream/sub/path"), timeout = 2000)
-  while (unresolved(prefix_aio)) run_event_loop(1000)
+  while (unresolved(prefix_aio)) {
+    run_event_loop(1000)
+  }
   test_equal(call_aio(prefix_aio)$status, 200L)
 
   multi_aio <- ncurl_aio(paste0(base_url, "/multi"), timeout = 2000)
-  while (unresolved(multi_aio)) run_event_loop(1000)
+  while (unresolved(multi_aio)) {
+    run_event_loop(1000)
+  }
   test_equal(call_aio(multi_aio)$status, 200L)
   test_equal(call_aio(multi_aio)$data, "chunk1chunk2chunk3")
 
@@ -1516,67 +2045,151 @@ if (later && yaml && NOT_CRAN) {
   writeLines("42", file.path(srv_yml_dir, "atomic.R"))
   writeLines(c("engine: nanonext", "constructor: atomic.R"), file.path(srv_yml_dir, "atomic.yml"))
   writeLines("list(42)", file.path(srv_yml_dir, "listatomic.R"))
-  writeLines(c("engine: nanonext", "constructor: listatomic.R"), file.path(srv_yml_dir, "listatomic.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  port: notaport"),
-             file.path(srv_yml_dir, "badport.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  tls:", "    bogus: x"),
-             file.path(srv_yml_dir, "badtls.yml"))
+  writeLines(
+    c("engine: nanonext", "constructor: listatomic.R"),
+    file.path(srv_yml_dir, "listatomic.yml")
+  )
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  port: notaport"),
+    file.path(srv_yml_dir, "badport.yml")
+  )
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  tls:", "    bogus: x"),
+    file.path(srv_yml_dir, "badtls.yml")
+  )
   writeLines(c("engine: nanonext", "constructor: server.R"), file.path(srv_yml_dir, "host.yml"))
   writeLines(c("engine: nanonext", "constructor: 42"), file.path(srv_yml_dir, "ctorint.yml"))
-  writeLines(c("engine: nanonext", "constructor: [a.R, b.R]"), file.path(srv_yml_dir, "ctorvec.yml"))
+  writeLines(
+    c("engine: nanonext", "constructor: [a.R, b.R]"),
+    file.path(srv_yml_dir, "ctorvec.yml")
+  )
   writeLines("list()", file.path(srv_yml_dir, "empty.R"))
   writeLines(c("engine: nanonext", "constructor: empty.R"), file.path(srv_yml_dir, "empty.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  host: 123"),
-             file.path(srv_yml_dir, "hosttype.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  host: '[::1'"),
-             file.path(srv_yml_dir, "hostparse.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  tls: cert.pem"),
-             file.path(srv_yml_dir, "tlsstr.yml"))
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  host: 123"),
+    file.path(srv_yml_dir, "hosttype.yml")
+  )
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  host: '[::1'"),
+    file.path(srv_yml_dir, "hostparse.yml")
+  )
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  tls: cert.pem"),
+    file.path(srv_yml_dir, "tlsstr.yml")
+  )
   cert <- write_cert(cn = "127.0.0.1")
   cat(cert$server, file = file.path(srv_yml_dir, "cert.pem"), sep = "\n")
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  host: 127.0.0.1",
-               "  port: notaport", "  tls:", "    server: cert.pem"),
-             file.path(srv_yml_dir, "tlsbadport.yml"))
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  port: 27778",
-               "  tls:", "    server: cert.pem"),
-             file.path(srv_yml_dir, "_server_tls.yml"))
-  writeLines(c(
-    "library(nanonext)",
-    "list(",
-    '  handler("/", function(req) list(status = 200L, body = "launch-ok")),',
-    '  handler("/data", function(req) list(status = 200L, body = "data-ok"))',
-    ")"
-  ), file.path(srv_yml_dir, "server.R"))
-  writeLines('handler("/x", function(req) list(status = 200L, body = "x"))',
-             file.path(srv_yml_dir, "single.R"))
+  writeLines(
+    c(
+      "engine: nanonext",
+      "constructor: server.R",
+      "options:",
+      "  host: 127.0.0.1",
+      "  port: notaport",
+      "  tls:",
+      "    server: cert.pem"
+    ),
+    file.path(srv_yml_dir, "tlsbadport.yml")
+  )
+  writeLines(
+    c(
+      "engine: nanonext",
+      "constructor: server.R",
+      "options:",
+      "  port: 27778",
+      "  tls:",
+      "    server: cert.pem"
+    ),
+    file.path(srv_yml_dir, "_server_tls.yml")
+  )
+  writeLines(
+    c(
+      "library(nanonext)",
+      "list(",
+      '  handler("/", function(req) list(status = 200L, body = "launch-ok")),',
+      '  handler("/data", function(req) list(status = 200L, body = "data-ok"))',
+      ")"
+    ),
+    file.path(srv_yml_dir, "server.R")
+  )
+  writeLines(
+    'handler("/x", function(req) list(status = 200L, body = "x"))',
+    file.path(srv_yml_dir, "single.R")
+  )
   test_error(nanonext:::launch_server(file.path(srv_yml_dir, "engine.yml")), 'must be "nanonext"')
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "noctor.yml")), "must specify a `constructor`")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "badpath.yml")), "constructor `missing.R` does not exist")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "atomic.yml")), "must evaluate to a handler or list of handlers")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "listatomic.yml")), "must evaluate to a handler or list of handlers")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "badport.yml")), "scalar integer between 0 and 65535")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "host.yml"), host = "http://127.0.0.1"),
-             "must not include a URL scheme")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml")), "does not accept: bogus")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "ctorint.yml")), "must be a path to an R file")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "ctorvec.yml")), "must be a scalar string")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "empty.yml")), "did not produce any handlers")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "hosttype.yml")), "`host` must be a scalar string")
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "noctor.yml")),
+    "must specify a `constructor`"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "badpath.yml")),
+    "constructor `missing.R` does not exist"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "atomic.yml")),
+    "must evaluate to a handler or list of handlers"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "listatomic.yml")),
+    "must evaluate to a handler or list of handlers"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "badport.yml")),
+    "scalar integer between 0 and 65535"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "host.yml"), host = "http://127.0.0.1"),
+    "must not include a URL scheme"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml")),
+    "does not accept: bogus"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "ctorint.yml")),
+    "must be a path to an R file"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "ctorvec.yml")),
+    "must be a scalar string"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "empty.yml")),
+    "did not produce any handlers"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "hosttype.yml")),
+    "`host` must be a scalar string"
+  )
   test_error(nanonext:::launch_server(file.path(srv_yml_dir, "hostparse.yml")), "unable to parse")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml")), "must be a list of arguments")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml")), "scalar integer between 0 and 65535")
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml")),
+    "must be a list of arguments"
+  )
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml")),
+    "scalar integer between 0 and 65535"
+  )
   Sys.setenv(HOST = "127.0.0.1")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "badport.yml")), "scalar integer between 0 and 65535")
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "badport.yml")),
+    "scalar integer between 0 and 65535"
+  )
   Sys.unsetenv("HOST")
   Sys.setenv(PORT = "notaport")
-  test_error(nanonext:::launch_server(file.path(srv_yml_dir, "host.yml")), "scalar integer between 0 and 65535")
+  test_error(
+    nanonext:::launch_server(file.path(srv_yml_dir, "host.yml")),
+    "scalar integer between 0 and 65535"
+  )
   Sys.unsetenv("PORT")
   test_type("list", single <- nanonext:::constructor_handlers(file.path(srv_yml_dir, "single.R")))
   test_equal(length(single), 1L)
   test_true(is.integer(single[[1L]][["type"]]))
   test_equal(length(nanonext:::constructor_handlers(file.path(srv_yml_dir, "server.R"))), 2L)
-  writeLines(c("engine: nanonext", "constructor: server.R", "options:", "  port: 27777"),
-             file.path(srv_yml_dir, "_server.yml"))
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  port: 27777"),
+    file.path(srv_yml_dir, "_server.yml")
+  )
   pidfile <- tempfile()
   launcher <- sprintf(
     'writeLines(as.character(Sys.getpid()), "%s")\nnanonext:::launch_server("%s")',
@@ -1585,7 +2198,10 @@ if (later && yaml && NOT_CRAN) {
   )
   script <- tempfile(fileext = ".R")
   writeLines(launcher, script)
-  Rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  Rscript <- file.path(
+    R.home("bin"),
+    if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
+  )
   system2(Rscript, script, wait = FALSE, stdout = FALSE, stderr = FALSE)
   res <- NULL
   for (i in 1:50L) {
@@ -1601,8 +2217,9 @@ if (later && yaml && NOT_CRAN) {
     test_equal(res$status, 200L)
     test_equal(res$data, "data-ok")
   }
-  if (file.exists(pidfile))
+  if (file.exists(pidfile)) {
     tools::pskill(as.integer(readLines(pidfile, warn = FALSE)))
+  }
   tls_pidfile <- tempfile()
   launcher <- sprintf(
     'writeLines(as.character(Sys.getpid()), "%s")\nnanonext:::launch_server("%s")',
@@ -1624,25 +2241,35 @@ if (later && yaml && NOT_CRAN) {
     test_equal(res$status, 200L)
     test_equal(res$data, "launch-ok")
   }
-  if (file.exists(tls_pidfile))
+  if (file.exists(tls_pidfile)) {
     tools::pskill(as.integer(readLines(tls_pidfile, warn = FALSE)))
+  }
   unlink(script)
   unlink(tls_pidfile)
-  if (!is.na(old_host)) Sys.setenv(HOST = old_host)
-  if (!is.na(old_port)) Sys.setenv(PORT = old_port)
+  if (!is.na(old_host)) {
+    Sys.setenv(HOST = old_host)
+  }
+  if (!is.na(old_port)) {
+    Sys.setenv(PORT = old_port)
+  }
   unlink(script)
   unlink(pidfile)
   unlink(srv_yml_dir, recursive = TRUE)
 }
 
-if (later) run_event_loop(100L)
+if (later) {
+  run_event_loop(100L)
+}
 
 test_null(.dispatcher_stop("invalid"))
 test_null(.dispatcher_wait("invalid", 1L))
 test_equal(length(.dispatcher_info("invalid")), 5L)
 test_null(.dispatcher_gate("invalid"))
 test_null(.dispatcher_try_gate("invalid"))
-test_identical(.dispatcher_capacity("invalid"), c(used = NA_real_, peak = NA_real_, capacity = NA_real_))
+test_identical(
+  .dispatcher_capacity("invalid"),
+  c(used = NA_real_, peak = NA_real_, capacity = NA_real_)
+)
 
 if (NOT_CRAN) {
   if (.Platform$OS.type == "windows") {
@@ -1693,7 +2320,9 @@ if (NOT_CRAN) {
   close(ctx)
   ctx2 <- context(client)
   aio2 <- request(ctx2, data = "queued_task", id = disp)
-  while (.dispatcher_info(disp)[3L] == 0L) msleep(1)
+  while (.dispatcher_info(disp)[3L] == 0L) {
+    msleep(1)
+  }
   send(daemon, raw(13), mode = "raw", block = 2000)
   test_true(stop_request(aio2))
   close(ctx2)
@@ -1722,7 +2351,15 @@ if (NOT_CRAN) {
   disp_inproc_url3 <- sprintf("inproc://disp-test3-%d", Sys.getpid())
   cvar3 <- cv()
   client3 <- socket("req", listen = disp_inproc_url3)
-  disp3 <- .dispatcher_start("tls+tcp://127.0.0.1:0", disp_inproc_url3, disp_tls, NULL, stream, NULL, cvar3)
+  disp3 <- .dispatcher_start(
+    "tls+tcp://127.0.0.1:0",
+    disp_inproc_url3,
+    disp_tls,
+    NULL,
+    stream,
+    NULL,
+    cvar3
+  )
   test_type("externalptr", disp3)
   disp3_url <- attr(disp3, "url")
   test_type("character", disp3_url)
@@ -1747,31 +2384,47 @@ if (NOT_CRAN) {
   q_ctxA <- context(q_client)
   q_aioA <- request(q_ctxA, data = "A", id = q_disp)
   test_type("raw", recv(q_daemon, mode = "raw", block = 2000))
-  while (.dispatcher_info(q_disp)[4L] < 1L) msleep(1)
+  while (.dispatcher_info(q_disp)[4L] < 1L) {
+    msleep(1)
+  }
   q_ctxB <- context(q_client)
   q_aioB <- request(q_ctxB, data = "B", id = q_disp)
-  while (.dispatcher_info(q_disp)[3L] < 1L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] < 1L) {
+    msleep(1)
+  }
   q_ctxC <- context(q_client)
   q_aioC <- request(q_ctxC, data = "C", id = q_disp)
-  while (.dispatcher_info(q_disp)[3L] < 2L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] < 2L) {
+    msleep(1)
+  }
   test_equal(.dispatcher_info(q_disp)[3L], 2L)
   test_true(.dispatcher_capacity(q_disp)[["used"]] > 0)
   test_true(stop_request(q_aioC))
-  while (.dispatcher_info(q_disp)[3L] > 1L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] > 1L) {
+    msleep(1)
+  }
   test_equal(.dispatcher_info(q_disp)[3L], 1L)
   q_ctxD <- context(q_client)
   q_aioD <- request(q_ctxD, data = "D", id = q_disp)
-  while (.dispatcher_info(q_disp)[3L] < 2L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] < 2L) {
+    msleep(1)
+  }
   test_zero(send(q_daemon, raw(13), mode = "raw", block = 2000))
   test_type("raw", recv(q_daemon, mode = "raw", block = 2000))
-  while (.dispatcher_info(q_disp)[3L] > 1L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] > 1L) {
+    msleep(1)
+  }
   test_equal(.dispatcher_info(q_disp)[3L], 1L)
   test_false(stop_request(q_aioA))
   test_zero(send(q_daemon, raw(13), mode = "raw", block = 2000))
   test_type("raw", recv(q_daemon, mode = "raw", block = 2000))
-  while (.dispatcher_info(q_disp)[3L] > 0L) msleep(1)
+  while (.dispatcher_info(q_disp)[3L] > 0L) {
+    msleep(1)
+  }
   test_zero(send(q_daemon, raw(13), mode = "raw", block = 2000))
-  while (.dispatcher_info(q_disp)[4L] > 0L) msleep(1)
+  while (.dispatcher_info(q_disp)[4L] > 0L) {
+    msleep(1)
+  }
   test_zero(send(q_daemon, raw(13), mode = "raw", block = 2000))
   msleep(100)
   test_null(.dispatcher_stop(q_disp))
@@ -1789,7 +2442,9 @@ if (NOT_CRAN) {
   b_ctx <- context(b_client)
   b_aio <- request(b_ctx, data = "task", id = b_disp)
   test_type("raw", recv(b_daemon, mode = "raw", block = 2000))
-  while (.dispatcher_info(b_disp)[4L] < 1L) msleep(1)
+  while (.dispatcher_info(b_disp)[4L] < 1L) {
+    msleep(1)
+  }
   test_true(stop_request(b_aio))
   test_equal(length(recv(b_daemon, mode = "raw", block = 2000)), 0L)
   test_null(.dispatcher_stop(b_disp))
@@ -1798,9 +2453,14 @@ if (NOT_CRAN) {
 
   f_durld <- sprintf("inproc://%s", random(8))
   test_error(.dispatcher_start("foobar://invalid", f_durld, NULL, NULL, stream, NULL))
-  test_error(.dispatcher_start(sprintf("inproc://%s", random(8)),
-                               sprintf("inproc://%s", random(8)),
-                               NULL, NULL, stream, NULL))
+  test_error(.dispatcher_start(
+    sprintf("inproc://%s", random(8)),
+    sprintf("inproc://%s", random(8)),
+    NULL,
+    NULL,
+    stream,
+    NULL
+  ))
 }
 
 if (!interactive() && NOT_CRAN) {

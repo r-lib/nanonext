@@ -42,8 +42,9 @@
 #'
 #' @export
 #'
-send_aio <- function(con, data, mode = c("serial", "raw"), timeout = NULL, pipe = 0L)
+send_aio <- function(con, data, mode = c("serial", "raw"), timeout = NULL, pipe = 0L) {
   data <- .Call(rnng_send_aio, con, data, mode, timeout, pipe, environment())
+}
 
 #' Receive Async
 #'
@@ -123,11 +124,22 @@ send_aio <- function(con, data, mode = c("serial", "raw"), timeout = NULL, pipe 
 #'
 recv_aio <- function(
   con,
-  mode = c("serial", "character", "complex", "double", "integer", "logical", "numeric", "raw", "string"),
+  mode = c(
+    "serial",
+    "character",
+    "complex",
+    "double",
+    "integer",
+    "logical",
+    "numeric",
+    "raw",
+    "string"
+  ),
   timeout = NULL,
   cv = NULL
-)
+) {
   data <- .Call(rnng_recv_aio, con, mode, timeout, cv, environment())
+}
 
 # device -----------------------------------------------------------------------
 
@@ -173,8 +185,9 @@ recv_aio <- function(
 #'
 #' @export
 #'
-device_aio <- function(s1, s2 = s1)
+device_aio <- function(s1, s2 = s1) {
   data <- .Call(rnng_device_aio, s1, s2, environment())
+}
 
 # Core aio functions -----------------------------------------------------------
 
@@ -431,13 +444,9 @@ as.promise.recvAio <- function(x) {
   promise <- .subset2(x, "promise")
 
   if (is.null(promise)) {
-    promise <- promises::promise(
-      function(resolve, reject) {
+    promise <- promises::promise(function(resolve, reject) {
       if (unresolved(x)) .keep(x, environment()) else resolve(.subset2(x, "value"))
-      }
-    )$then(
-      onFulfilled = handle_fulfilled
-    )
+    })$then(onFulfilled = handle_fulfilled)
     `[[<-`(x, "promise", promise)
   }
 

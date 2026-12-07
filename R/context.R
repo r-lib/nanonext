@@ -136,7 +136,17 @@ close.nanoContext <- function(con, ...) invisible(.Call(rnng_ctx_close, con))
 reply <- function(
   context,
   execute,
-  recv_mode = c("serial", "character", "complex", "double", "integer", "logical", "numeric", "raw", "string"),
+  recv_mode = c(
+    "serial",
+    "character",
+    "complex",
+    "double",
+    "integer",
+    "logical",
+    "numeric",
+    "raw",
+    "string"
+  ),
   send_mode = c("serial", "raw"),
   timeout = NULL,
   ...
@@ -224,9 +234,20 @@ request <- function(
   context,
   data,
   send_mode = c("serial", "raw"),
-  recv_mode = c("serial", "character", "complex", "double", "integer", "logical", "numeric", "raw", "string"),
+  recv_mode = c(
+    "serial",
+    "character",
+    "complex",
+    "double",
+    "integer",
+    "logical",
+    "numeric",
+    "raw",
+    "string"
+  ),
   timeout = NULL,
   cv = NULL,
   id = NULL
-)
+) {
   data <- .Call(rnng_request, context, data, send_mode, recv_mode, timeout, cv, id, environment())
+}

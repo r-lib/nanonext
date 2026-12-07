@@ -296,8 +296,9 @@ status_code <- function(x) .Call(rnng_status_code, x)
 #'
 #' @export
 #'
-serial_config <- function(class, sfunc, ufunc)
+serial_config <- function(class, sfunc, ufunc) {
   .Call(rnng_serial_config, class, sfunc, ufunc)
+}
 
 #' Write to Stdout
 #'

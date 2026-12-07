@@ -71,7 +71,19 @@
 #' @export
 #'
 nano <- function(
-  protocol = c("bus", "pair", "poly", "push", "pull", "pub", "sub", "req", "rep", "surveyor", "respondent"),
+  protocol = c(
+    "bus",
+    "pair",
+    "poly",
+    "push",
+    "pull",
+    "pub",
+    "sub",
+    "req",
+    "rep",
+    "surveyor",
+    "respondent"
+  ),
   dial = NULL,
   listen = NULL,
   tls = NULL,
@@ -80,25 +92,28 @@ nano <- function(
   nano <- `class<-`(new.env(hash = FALSE), "nanoObject")
   socket <- socket(protocol)
   sock2 <- NULL
-  makeActiveBinding(
-    "socket",
-    function(x) if (length(sock2)) sock2 else socket,
-    nano
-  )
+  makeActiveBinding("socket", function(x) if (length(sock2)) sock2 else socket, nano)
   is_poly <- attr(socket, "protocol") == "poly"
 
   if (length(dial)) {
     r <- dial(socket, url = dial, tls = tls, autostart = autostart)
     if (r == 0L) {
       nano[["dialer"]] <- attr(socket, "dialer")
-      nano[["dialer_opt"]] <- function(name, value)
-        if (missing(value))
-          lapply(.subset2(nano, "dialer"), opt, name = name) else
-            invisible(lapply(.subset2(nano, "dialer"), `opt<-`, name = name, value = value))
-      if (isFALSE(autostart)) nano[["dialer_start"]] <- function(async = TRUE) {
-        s <- start.nanoDialer(.subset2(nano, "dialer")[[1L]], async = async)
-        if (s == 0L) rm("dialer_start", envir = nano)
-        invisible(s)
+      nano[["dialer_opt"]] <- function(name, value) {
+        if (missing(value)) {
+          lapply(.subset2(nano, "dialer"), opt, name = name)
+        } else {
+          invisible(lapply(.subset2(nano, "dialer"), `opt<-`, name = name, value = value))
+        }
+      }
+      if (isFALSE(autostart)) {
+        nano[["dialer_start"]] <- function(async = TRUE) {
+          s <- start.nanoDialer(.subset2(nano, "dialer")[[1L]], async = async)
+          if (s == 0L) {
+            rm("dialer_start", envir = nano)
+          }
+          invisible(s)
+        }
       }
     }
   }
@@ -107,14 +122,21 @@ nano <- function(
     r <- listen(socket, url = listen, tls = tls, autostart = autostart)
     if (r == 0L) {
       nano[["listener"]] <- attr(socket, "listener")
-      nano[["listener_opt"]] <- function(name, value)
-        if (missing(value))
-          lapply(.subset2(nano, "listener"), opt, name = name) else
-            invisible(lapply(.subset2(nano, "listener"), `opt<-`, name = name, value = value))
-      if (isFALSE(autostart)) nano[["listener_start"]] <- function() {
-        s <- start.nanoListener(.subset2(nano, "listener")[[1L]])
-        if (s == 0L) rm("listener_start", envir = nano)
-        invisible(s)
+      nano[["listener_opt"]] <- function(name, value) {
+        if (missing(value)) {
+          lapply(.subset2(nano, "listener"), opt, name = name)
+        } else {
+          invisible(lapply(.subset2(nano, "listener"), `opt<-`, name = name, value = value))
+        }
+      }
+      if (isFALSE(autostart)) {
+        nano[["listener_start"]] <- function() {
+          s <- start.nanoListener(.subset2(nano, "listener")[[1L]])
+          if (s == 0L) {
+            rm("listener_start", envir = nano)
+          }
+          invisible(s)
+        }
       }
     }
   }
@@ -125,14 +147,21 @@ nano <- function(
     r <- dial(socket, url = url, tls = tls, autostart = autostart)
     if (r == 0L) {
       nano[["dialer"]] <- attr(socket, "dialer")
-      nano[["dialer_opt"]] <- function(name, value)
-        if (missing(value))
-          lapply(.subset2(nano, "dialer"), opt, name = name) else
-            invisible(lapply(.subset2(nano, "dialer"), `opt<-`, name = name, value = value))
-      if (isFALSE(autostart)) nano[["dialer_start"]] <- function(async = TRUE) {
-        s <- start.nanoDialer((d <- .subset2(nano, "dialer"))[[length(d)]], async = async)
-        if (s == 0L) rm("dialer_start", envir = nano)
-        invisible(s)
+      nano[["dialer_opt"]] <- function(name, value) {
+        if (missing(value)) {
+          lapply(.subset2(nano, "dialer"), opt, name = name)
+        } else {
+          invisible(lapply(.subset2(nano, "dialer"), `opt<-`, name = name, value = value))
+        }
+      }
+      if (isFALSE(autostart)) {
+        nano[["dialer_start"]] <- function(async = TRUE) {
+          s <- start.nanoDialer((d <- .subset2(nano, "dialer"))[[length(d)]], async = async)
+          if (s == 0L) {
+            rm("dialer_start", envir = nano)
+          }
+          invisible(s)
+        }
       }
     }
     invisible(r)
@@ -142,80 +171,128 @@ nano <- function(
     r <- listen(socket, url = url, tls = tls, autostart = autostart)
     if (r == 0L) {
       nano[["listener"]] <- attr(socket, "listener")
-      nano[["listener_opt"]] <- function(name, value)
-        if (missing(value))
-          lapply(.subset2(nano, "listener"), opt, name = name) else
-            invisible(lapply(.subset2(nano, "listener"), `opt<-`, name = name, value = value))
-      if (isFALSE(autostart)) nano[["listener_start"]] <- function() {
-        s <- start.nanoListener((l <- .subset2(nano, "listener"))[[length(l)]])
-        if (s == 0L) rm("listener_start", envir = nano)
-        invisible(s)
+      nano[["listener_opt"]] <- function(name, value) {
+        if (missing(value)) {
+          lapply(.subset2(nano, "listener"), opt, name = name)
+        } else {
+          invisible(lapply(.subset2(nano, "listener"), `opt<-`, name = name, value = value))
+        }
+      }
+      if (isFALSE(autostart)) {
+        nano[["listener_start"]] <- function() {
+          s <- start.nanoListener((l <- .subset2(nano, "listener"))[[length(l)]])
+          if (s == 0L) {
+            rm("listener_start", envir = nano)
+          }
+          invisible(s)
+        }
       }
     }
     invisible(r)
   }
 
-  nano[["recv"]] <- function(mode = c("serial", "character", "complex", "double",
-                                      "integer", "logical", "numeric", "raw", "string"),
-                             block = NULL)
+  nano[["recv"]] <- function(
+    mode = c(
+      "serial",
+      "character",
+      "complex",
+      "double",
+      "integer",
+      "logical",
+      "numeric",
+      "raw",
+      "string"
+    ),
+    block = NULL
+  ) {
     recv(socket, mode = mode, block = block)
+  }
 
-  nano[["recv_aio"]] <- function(mode = c("serial", "character", "complex", "double",
-                                          "integer", "logical", "numeric", "raw", "string"),
-                                 timeout = NULL)
+  nano[["recv_aio"]] <- function(
+    mode = c(
+      "serial",
+      "character",
+      "complex",
+      "double",
+      "integer",
+      "logical",
+      "numeric",
+      "raw",
+      "string"
+    ),
+    timeout = NULL
+  ) {
     recv_aio(socket, mode = mode, timeout = timeout)
+  }
 
   nano[["send"]] <- if (is_poly) {
-    function(data, mode = c("serial", "raw"), block = NULL, pipe = 0L)
+    function(data, mode = c("serial", "raw"), block = NULL, pipe = 0L) {
       send(socket, data = data, mode = mode, block = block, pipe = pipe)
+    }
   } else {
-    function(data, mode = c("serial", "raw"), block = NULL)
+    function(data, mode = c("serial", "raw"), block = NULL) {
       send(socket, data = data, mode = mode, block = block)
+    }
   }
 
   nano[["send_aio"]] <- if (is_poly) {
-    function(data, mode = c("serial", "raw"), timeout = NULL, pipe = 0L)
+    function(data, mode = c("serial", "raw"), timeout = NULL, pipe = 0L) {
       send_aio(socket, data = data, mode = mode, timeout = timeout, pipe = pipe)
+    }
   } else {
-    function(data, mode = c("serial", "raw"), timeout = NULL)
+    function(data, mode = c("serial", "raw"), timeout = NULL) {
       send_aio(socket, data = data, mode = mode, timeout = timeout)
+    }
   }
 
-  nano[["opt"]] <- function(name, value)
-    if (missing(value)) opt(socket, name = name) else
+  nano[["opt"]] <- function(name, value) {
+    if (missing(value)) {
+      opt(socket, name = name)
+    } else {
       invisible(`opt<-`(socket, name = name, value = value))
+    }
+  }
 
   nano[["stat"]] <- function(name) stat(socket, name = name)
 
   context_open <- function() {
-    if (is.null(sock2)) sock2 <<- socket
-    nano[["context_close"]] <- function() if (length(sock2)) {
-      r <- close(socket)
-      socket <<- sock2
-      sock2 <<- NULL
-      rm(list = c("context", "context_close"), envir = nano)
-      r
+    if (is.null(sock2)) {
+      sock2 <<- socket
+    }
+    nano[["context_close"]] <- function() {
+      if (length(sock2)) {
+        r <- close(socket)
+        socket <<- sock2
+        sock2 <<- NULL
+        rm(list = c("context", "context_close"), envir = nano)
+        r
+      }
     }
     socket <<- nano[["context"]] <- context(sock2)
   }
 
-  switch(attr(socket, "protocol"),
-         req = ,
-         rep = nano[["context_open"]] <- context_open,
-         sub = {
-           nano[["context_open"]] <- context_open
-           nano[["subscribe"]] <- function(topic = NULL)
-             subscribe(socket, topic = topic)
-           nano[["unsubscribe"]] <- function(topic = NULL)
-             unsubscribe(socket, topic = topic)
-         },
-         surveyor = {
-           nano[["context_open"]] <- context_open
-           nano[["survey_time"]] <- function(value = 1000L)
-             survey_time(socket, value = value)
-         },
-         respondent = nano[["context_open"]] <- context_open,
-         NULL)
+  switch(
+    attr(socket, "protocol"),
+    req = ,
+    rep = nano[["context_open"]] <- context_open,
+    sub = {
+      nano[["context_open"]] <- context_open
+      nano[["subscribe"]] <- function(topic = NULL) {
+        subscribe(socket, topic = topic)
+      }
+      nano[["unsubscribe"]] <- function(topic = NULL) {
+        unsubscribe(socket, topic = topic)
+      }
+    },
+    surveyor = {
+      nano[["context_open"]] <- context_open
+      nano[["survey_time"]] <- function(value = 1000L) {
+        survey_time(socket, value = value)
+      }
+    },
+    respondent = nano[["context_open"]] <- context_open,
+    NULL
+  )
 
   nano
 }
@@ -232,18 +309,22 @@ print.nanoObject <- function(x, ...) {
     ),
     file = stdout()
   )
-  if (length(.subset2(x, "listener")))
+  if (length(.subset2(x, "listener"))) {
     cat(
-      " - listener:", as.character(lapply(.subset2(x, "listener"), attr, "url")),
+      " - listener:",
+      as.character(lapply(.subset2(x, "listener"), attr, "url")),
       sep = "\n    ",
       file = stdout()
     )
-  if (length(.subset2(x, "dialer")))
+  }
+  if (length(.subset2(x, "dialer"))) {
     cat(
-      " - dialer:", as.character(lapply(.subset2(x, "dialer"), attr, "url")),
+      " - dialer:",
+      as.character(lapply(.subset2(x, "dialer"), attr, "url")),
       sep = "\n    ",
       file = stdout()
     )
+  }
   invisible(x)
 }
 
@@ -259,18 +340,22 @@ print.nanoSocket <- function(x, ...) {
     ),
     file = stdout()
   )
-  if (length(attr(x, "listener")))
+  if (length(attr(x, "listener"))) {
     cat(
-      " - listener:", as.character(lapply(attr(x, "listener"), attr, "url")),
+      " - listener:",
+      as.character(lapply(attr(x, "listener"), attr, "url")),
       sep = "\n    ",
       file = stdout()
     )
-  if (length(attr(x, "dialer")))
+  }
+  if (length(attr(x, "dialer"))) {
     cat(
-      " - dialer:", as.character(lapply(attr(x, "dialer"), attr, "url")),
+      " - dialer:",
+      as.character(lapply(attr(x, "dialer"), attr, "url")),
       sep = "\n    ",
       file = stdout()
     )
+  }
   invisible(x)
 }
 
@@ -340,10 +425,7 @@ print.nanoStream <- function(x, ...) {
 #' @export
 #'
 print.nanoMonitor <- function(x, ...) {
-  cat(
-    sprintf("< nanoMonitor >\n - socket: %s\n", attr(x, "socket")),
-    file = stdout()
-  )
+  cat(sprintf("< nanoMonitor >\n - socket: %s\n", attr(x, "socket")), file = stdout())
   invisible(x)
 }
 
@@ -414,18 +496,21 @@ print.tlsConfig <- function(x, ...) {
 
 #' @export
 #'
-`[[.nano` <- function(x, i, exact = TRUE)
+`[[.nano` <- function(x, i, exact = TRUE) {
   attr(x, i, exact = exact)
+}
 
 #' @export
 #'
-`[.nano` <- function(x, i, exact = TRUE)
+`[.nano` <- function(x, i, exact = TRUE) {
   attr(x, deparse(substitute(i)), exact = exact)
+}
 
 #' @export
 #'
-`$.nano` <- function(x, name)
+`$.nano` <- function(x, name) {
   attr(x, name, exact = TRUE)
+}
 
 #' @export
 #'
@@ -453,20 +538,24 @@ print.tlsConfig <- function(x, ...) {
 
 #' @exportS3Method utils::.DollarNames
 #'
-.DollarNames.nano <- function(x, pattern = "")
+.DollarNames.nano <- function(x, pattern = "") {
   grep(pattern, names(attributes(x)), value = TRUE, fixed = TRUE)
+}
 
 #' @exportS3Method utils::.DollarNames
 #'
-.DollarNames.recvAio <- function(x, pattern = "")
+.DollarNames.recvAio <- function(x, pattern = "") {
   if (startsWith("data", pattern)) "data" else character()
+}
 
 #' @exportS3Method utils::.DollarNames
 #'
-.DollarNames.sendAio <- function(x, pattern = "")
+.DollarNames.sendAio <- function(x, pattern = "") {
   if (startsWith("result", pattern)) "result" else character()
+}
 
 #' @exportS3Method utils::.DollarNames
 #'
-.DollarNames.ncurlAio <- function(x, pattern = "")
+.DollarNames.ncurlAio <- function(x, pattern = "") {
   grep(pattern, c("status", "headers", "data"), value = TRUE, fixed = TRUE)
+}

@@ -89,8 +89,9 @@ ncurl <- function(
   response = NULL,
   timeout = NULL,
   tls = NULL
-)
+) {
   .Call(rnng_ncurl, url, convert, follow, method, headers, data, response, timeout, tls)
+}
 
 #' ncurl Async
 #'
@@ -158,8 +159,20 @@ ncurl_aio <- function(
   response = NULL,
   timeout = NULL,
   tls = NULL
-)
-  data <- .Call(rnng_ncurl_aio, url, convert, method, headers, data, response, timeout, tls, environment())
+) {
+  data <- .Call(
+    rnng_ncurl_aio,
+    url,
+    convert,
+    method,
+    headers,
+    data,
+    response,
+    timeout,
+    tls,
+    environment()
+  )
+}
 
 #' ncurl Session
 #'
@@ -201,8 +214,9 @@ ncurl_session <- function(
   response = NULL,
   timeout = NULL,
   tls = NULL
-)
+) {
   .Call(rnng_ncurl_session, url, convert, method, headers, data, response, timeout, tls)
+}
 
 #' @param session an 'ncurlSession' object.
 #'
@@ -255,21 +269,17 @@ as.promise.ncurlAio <- function(x) {
   promise <- .subset2(x, "promise")
 
   if (is.null(promise)) {
-    promise <- promises::promise(
-      function(resolve, reject) {
-        if (unresolved(x)) {
-          .keep(x, environment())
-        } else {
-          resolve(
-            list(
-              status = .subset2(x, "result"),
-              headers = .subset2(x, "protocol"),
-              data = .subset2(x, "value")
-            )
-          )
-        }
+    promise <- promises::promise(function(resolve, reject) {
+      if (unresolved(x)) {
+        .keep(x, environment())
+      } else {
+        resolve(list(
+          status = .subset2(x, "result"),
+          headers = .subset2(x, "protocol"),
+          data = .subset2(x, "value")
+        ))
       }
-    )$then(onFulfilled = check_for_nng_error)
+    })$then(onFulfilled = check_for_nng_error)
     `[[<-`(x, "promise", promise)
   }
 
