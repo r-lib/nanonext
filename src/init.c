@@ -2,7 +2,7 @@
 
 #include "nanonext.h"
 
-void (*eln2)(void (*)(void *), void *, double, int) = NULL;
+uint64_t (*eln2)(void (*)(void *), void *, double, int) = NULL;
 
 SEXP nano_AioSymbol;
 SEXP nano_ContextSymbol;

@@ -12,7 +12,7 @@ void nano_load_later(void) {
   PROTECT(call = Rf_lang2(Rf_install("loadNamespace"), str));
   Rf_eval(call, R_BaseEnv);
   UNPROTECT(2);
-  eln2 = (void (*)(void (*)(void *), void *, double, int)) R_GetCCallable("later", "execLaterNative2");
+  eln2 = (uint64_t (*)(void (*)(void *), void *, double, int)) R_GetCCallable("later", "execLaterNative2");
 
 }
 

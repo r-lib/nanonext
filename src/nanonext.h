@@ -357,7 +357,7 @@ typedef struct ws_message_s {
 
 #endif
 
-extern void (*eln2)(void (*)(void *), void *, double, int);
+extern uint64_t (*eln2)(void (*)(void *), void *, double, int);
 
 extern SEXP nano_AioSymbol;
 extern SEXP nano_ContextSymbol;

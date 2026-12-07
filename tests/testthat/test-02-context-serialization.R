@@ -176,6 +176,8 @@ test_that("condition variables, contexts, serialization, and pub/sub work togeth
   expect_equal(recv(rep, mode = "serial", block = 500), "next message")
   opt(req$socket, "serial") <- list()
   opt(rep, "serial") <- list()
+  expect_equal(send(rep, TRUE, block = 500), 0L)
+  expect_true(recv(req$socket, block = 500))
   expect_snapshot(error = TRUE, serial_config(1L, identity, identity))
   expect_snapshot(
     error = TRUE,
