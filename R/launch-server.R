@@ -167,8 +167,10 @@ constructor_handlers <- function(constructor) {
     handlers <- list(handlers)
   }
 
-  if (!is.list(handlers) ||
-      !all(vapply(handlers, function(x) is.list(x) && is.integer(x$type), logical(1L)))) {
+  if (
+    !is.list(handlers) ||
+      !all(vapply(handlers, function(x) is.list(x) && is.integer(x$type), logical(1L)))
+  ) {
     stop(sprintf(
       "the constructor `%s` must evaluate to a handler or list of handlers.",
       constructor

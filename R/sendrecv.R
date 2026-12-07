@@ -70,8 +70,9 @@
 #'
 #' @export
 #'
-send <- function(con, data, mode = c("serial", "raw"), block = NULL, pipe = 0L)
+send <- function(con, data, mode = c("serial", "raw"), block = NULL, pipe = 0L) {
   .Call(rnng_send, con, data, mode, block, pipe)
+}
 
 #' Receive
 #'
@@ -148,7 +149,18 @@ send <- function(con, data, mode = c("serial", "raw"), block = NULL, pipe = 0L)
 #'
 recv <- function(
   con,
-  mode = c("serial", "character", "complex", "double", "integer", "logical", "numeric", "raw", "string"),
+  mode = c(
+    "serial",
+    "character",
+    "complex",
+    "double",
+    "integer",
+    "logical",
+    "numeric",
+    "raw",
+    "string"
+  ),
   block = NULL
-)
+) {
   .Call(rnng_recv, con, mode, block)
+}

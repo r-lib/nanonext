@@ -59,8 +59,9 @@
 #'
 #' @export
 #'
-tls_config <- function(client = NULL, server = NULL, pass = NULL, auth = is.null(server))
+tls_config <- function(client = NULL, server = NULL, pass = NULL, auth = is.null(server)) {
   .Call(rnng_tls_config, client, server, pass, auth)
+}
 
 # nanonext - Key Gen and Certificates ------------------------------------------
 
@@ -98,5 +99,6 @@ tls_config <- function(client = NULL, server = NULL, pass = NULL, auth = is.null
 #'
 #' @export
 #'
-write_cert <- function(cn = "127.0.0.1", valid = "20301231235959")
+write_cert <- function(cn = "127.0.0.1", valid = "20301231235959") {
   .Call(rnng_write_cert, cn, valid)
+}

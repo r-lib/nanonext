@@ -70,8 +70,15 @@
 #'
 #' @export
 #'
-dial <- function(socket, url = "inproc://nanonext", tls = NULL, autostart = TRUE, fail = c("warn", "error", "none"))
+dial <- function(
+  socket,
+  url = "inproc://nanonext",
+  tls = NULL,
+  autostart = TRUE,
+  fail = c("warn", "error", "none")
+) {
   invisible(.Call(rnng_dial, socket, url, tls, autostart, fail))
+}
 
 #' Listen to an Address from a Socket
 #'
@@ -117,8 +124,15 @@ dial <- function(socket, url = "inproc://nanonext", tls = NULL, autostart = TRUE
 #'
 #' @export
 #'
-listen <- function(socket, url = "inproc://nanonext", tls = NULL, autostart = TRUE, fail = c("warn", "error", "none"))
+listen <- function(
+  socket,
+  url = "inproc://nanonext",
+  tls = NULL,
+  autostart = TRUE,
+  fail = c("warn", "error", "none")
+) {
   invisible(.Call(rnng_listen, socket, url, tls, autostart, fail))
+}
 
 #' Start Listener/Dialer
 #'
@@ -143,25 +157,29 @@ NULL
 #' @rdname start
 #' @exportS3Method stats::start
 #'
-start.nanoListener <- function(x, ...)
+start.nanoListener <- function(x, ...) {
   invisible(.Call(rnng_listener_start, x))
+}
 
 #' @rdname start
 #' @exportS3Method stats::start
 #'
-start.nanoDialer <- function(x, async = TRUE, ...)
+start.nanoDialer <- function(x, async = TRUE, ...) {
   invisible(.Call(rnng_dialer_start, x, async))
+}
 
 #' @rdname close
 #' @method close nanoDialer
 #' @export
 #'
-close.nanoDialer <- function(con, ...)
+close.nanoDialer <- function(con, ...) {
   invisible(.Call(rnng_dialer_close, con))
+}
 
 #' @rdname close
 #' @method close nanoListener
 #' @export
 #'
-close.nanoListener <- function(con, ...)
+close.nanoListener <- function(con, ...) {
   invisible(.Call(rnng_listener_close, con))
+}

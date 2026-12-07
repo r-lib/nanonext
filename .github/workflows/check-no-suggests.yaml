@@ -49,6 +49,7 @@ jobs:
           extra-packages: |
             any::rcmdcheck
             any::litedown
+            any::testthat
           needs: check
 
       - uses: r-lib/actions/check-r-package@v2

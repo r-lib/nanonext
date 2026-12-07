@@ -343,14 +343,16 @@ opt <- function(object, name) .Call(rnng_get_opt, object, name)
 #'
 #' @export
 #'
-subscribe <- function(con, topic = NULL)
+subscribe <- function(con, topic = NULL) {
   invisible(.Call(rnng_subscribe, con, topic, TRUE))
+}
 
 #' @rdname subscribe
 #' @export
 #'
-unsubscribe <- function(con, topic = NULL)
+unsubscribe <- function(con, topic = NULL) {
   invisible(.Call(rnng_subscribe, con, topic, FALSE))
+}
 
 #' Set Survey Time
 #'
@@ -396,5 +398,6 @@ unsubscribe <- function(con, topic = NULL)
 #'
 #' @export
 #'
-`survey_time` <- function(con, value = 1000L)
+`survey_time` <- function(con, value = 1000L) {
   invisible(.Call(rnng_set_opt, con, "surveyor:survey-time", value))
+}

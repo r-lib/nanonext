@@ -196,8 +196,9 @@ cv_signal <- function(cv) invisible(.Call(rnng_cv_signal, cv))
 #'
 #' @export
 #'
-pipe_notify <- function(socket, cv, add = FALSE, remove = FALSE, flag = FALSE)
+pipe_notify <- function(socket, cv, add = FALSE, remove = FALSE, flag = FALSE) {
   invisible(.Call(rnng_pipe_notify, socket, cv, add, remove, flag))
+}
 
 #' Signal Forwarder
 #'

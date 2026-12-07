@@ -1,0 +1,215 @@
+test_that("HTTP clients, sessions, and stream constructors handle responses and errors", {
+  expect_type(ncurl("http://www.cam.ac.uk/"), "list")
+  expect_type(res <- ncurl("http://www.cam.ac.uk/", follow = FALSE, response = TRUE), "list")
+  if (res$status == 301L) {
+    expect_true(length(res$headers) > 1L)
+  }
+  expect_type(ncurl("http://www.cam.ac.uk/", follow = TRUE), "list")
+  expect_type(
+    ncurl(
+      "https://postman-echo.com/post",
+      convert = FALSE,
+      method = "POST",
+      headers = c(`Content-Type` = "application/octet-stream"),
+      data = as.raw(1L),
+      response = c("Date", "Server"),
+      timeout = 3000
+    ),
+    "list"
+  )
+  expect_s3_class(ncurl("http")$data, "errorValue")
+  expect_s3_class(haio <- ncurl_aio("http://www.cam.ac.uk/", timeout = 3000L), "recvAio")
+  expect_true(is_aio(haio))
+  expect_type(call_aio(haio)$status, "integer")
+  expect_s3_class(
+    haio <- ncurl_aio(
+      "https://www.cam.ac.uk/",
+      convert = FALSE,
+      response = "server",
+      timeout = 3000L
+    ),
+    "ncurlAio"
+  )
+  expect_false(is.null(haio$status))
+  if (call_aio(haio)$status == 200L) {
+    expect_false(is.null(haio$headers))
+  }
+  expect_s3_class(
+    put1 <- ncurl_aio(
+      "https://postman-echo.com/put",
+      method = "PUT",
+      headers = list(`Content-Type` = "text/plain", Authorization = "Bearer token"),
+      data = "test",
+      response = TRUE,
+      timeout = 3000L
+    ),
+    "ncurlAio"
+  )
+  expect_type(capture.output(print(put1)), "character")
+  expect_type(call_aio_(put1)$status, "integer")
+  if (put1$status == 200L) {
+    expect_false(is.null(put1$headers))
+  }
+  if (put1$status == 200L) {
+    expect_false(is.null(put1$data))
+  }
+  expect_null(stop_aio(put1))
+  expect_false(stop_request(put1))
+  expect_s3_class(haio <- ncurl_aio("https://i.i"), "ncurlAio")
+  expect_s3_class(call_aio(haio)$data, "errorValue")
+  expect_type(capture.output(print(haio$data)), "character")
+  expect_s3_class(
+    ncaio <- ncurl_aio("https://nanonext.r-lib.org/reference/figures/logo.png"),
+    "ncurlAio"
+  )
+  if (suppressWarnings(call_aio(ncaio)$status == 200L)) {
+    expect_type(ncaio$data, "raw")
+  }
+  expect_s3_class(ncurl_aio("http")$data, "errorValue")
+  sess <- ncurl_session(
+    "https://postman-echo.com/post",
+    method = "POST",
+    headers = c(`Content-Type` = "text/plain"),
+    data = "test",
+    response = c("date", "Server"),
+    timeout = 3000L
+  )
+  if (is_ncurl_session(sess)) {
+    sess_cleanup <- sess
+    withr::defer(suppressWarnings(try(close(sess_cleanup), silent = TRUE)), envir = environment())
+  }
+  expect_true(is_ncurl_session(sess) || is_error_value(sess))
+  if (is_ncurl_session(sess)) {
+    expect_equal(length(transact(sess)), 3L)
+  }
+  if (is_ncurl_session(sess)) {
+    expect_equal(close(sess), 0L)
+  }
+  if (is_ncurl_session(sess)) {
+    expect_equal(as.integer(suppressWarnings(close(sess))), 7L)
+  }
+  sess <- ncurl_session(
+    "https://postman-echo.com/post",
+    convert = FALSE,
+    method = "POST",
+    headers = c(`Content-Type` = "text/plain"),
+    timeout = 3000
+  )
+  if (is_ncurl_session(sess)) {
+    sess_cleanup2 <- sess
+    withr::defer(suppressWarnings(try(close(sess_cleanup2), silent = TRUE)), envir = environment())
+  }
+  expect_true(is_ncurl_session(sess) || is_error_value(sess))
+  if (is_ncurl_session(sess)) {
+    expect_equal(length(transact(sess)), 3L)
+  }
+  if (is_ncurl_session(sess)) {
+    expect_equal(close(sess), 0L)
+  }
+  if (is_ncurl_session(sess)) {
+    expect_equal(as.integer(transact(sess)$data), 7L)
+  }
+  sess_all <- ncurl_session("https://postman-echo.com/get", response = TRUE, timeout = 3000L)
+  if (is_ncurl_session(sess_all)) {
+    sess_all_cleanup <- sess_all
+    withr::defer(
+      suppressWarnings(try(close(sess_all_cleanup), silent = TRUE)),
+      envir = environment()
+    )
+  }
+  expect_true(is_ncurl_session(sess_all) || is_error_value(sess_all))
+  if (is_ncurl_session(sess_all)) {
+    trans_all <- transact(sess_all)
+    expect_true(length(trans_all$headers) > 0L)
+    expect_equal(close(sess_all), 0L)
+  }
+  expect_s3_class(suppressWarnings(ncurl_session("https://i")), "errorValue")
+  expect_snapshot(error = TRUE, ncurl_aio("https://", tls = "wrong"))
+  expect_snapshot(error = TRUE, ncurl("https://www.cam.ac.uk/", tls = "wrong"))
+  expect_type(etls <- tls_config(), "externalptr")
+  expect_snapshot(
+    error = TRUE,
+    stream(dial = "wss://127.0.0.1:5555", textframes = TRUE, tls = etls)
+  )
+  expect_snapshot(error = TRUE, stream(dial = "wss://127.0.0.1:5555"))
+  expect_snapshot(error = TRUE, stream(dial = "errorValue3"))
+  expect_snapshot(error = TRUE, stream(dial = "inproc://notsup"))
+  expect_snapshot(error = TRUE, stream(dial = "wss://127.0.0.1:5555", tls = "wrong"))
+  expect_snapshot(error = TRUE, stream(listen = "errorValue3"))
+  expect_snapshot(error = TRUE, stream(listen = "inproc://notsup"))
+  expect_snapshot(error = TRUE, stream(listen = "errorValue3", tls = "wrong"))
+  expect_snapshot(error = TRUE, stream())
+})
+test_that("version, error, timing, URL, random, and status utilities retain their contracts", {
+  expect_type(ver <- nng_version(), "character")
+  expect_equal(length(ver), 2L)
+  expect_equal(nng_error(5L), "5 | Timed out")
+  expect_equal(nng_error(8), "8 | Try again")
+  expect_equal(nng_error(0L), "0 | Hunky dory")
+  expect_true(is_nul_byte(as.raw(0L)))
+  expect_false(is_nul_byte(NULL))
+  expect_false(is_error_value(1L))
+  expect_type(mclock(), "double")
+  expect_null(msleep(1L))
+  expect_null(msleep(1))
+  expect_null(msleep("a"))
+  expect_null(msleep(-1L))
+  expect_null(msleep(TRUE))
+  expect_null(msleep(FALSE))
+  expect_type(urlp <- parse_url("://"), "character")
+  expect_equal(length(urlp), 7L)
+  expect_true(all(nzchar(parse_url("wss://use:r@[::1]/path?q=1#name"))))
+  expect_type(random(), "character")
+  expect_equal(nchar(random(1)), 2L)
+  expect_equal(nchar(random(1024)), 2048L)
+  expect_equal(length(random(4L, convert = FALSE)), 4L)
+  expect_snapshot(error = TRUE, random(1025))
+  expect_snapshot(error = TRUE, random(0))
+  expect_snapshot(error = TRUE, random(-1))
+  expect_snapshot(error = TRUE, random("test"))
+  expect_snapshot(error = TRUE, parse_url("tcp:/"))
+  expect_equal(unname(parse_url("://missing/scheme")["scheme"]), "")
+  expect_equal(unname(parse_url("tcp://")["port"]), "")
+  for (i in c(100:103, 200:208, 226, 300:308, 400:426, 428:431, 451, 500:511, 600)) {
+    expect_type(status_code(i), "character")
+  }
+})
+test_that("external echo WebSocket supports synchronous and asynchronous messaging", {
+  s <- tryCatch(stream(dial = "wss://echo.websocket.org/", textframes = TRUE), error = function(e) {
+    NULL
+  })
+  skip_if(!is_nano(s), "external echo WebSocket is unavailable")
+  s_cleanup <- s
+  withr::defer(suppressWarnings(try(close(s_cleanup), silent = TRUE)), envir = environment())
+  cv <- cv()
+  expect_false(is.null(recv(s, block = 500L)))
+  expect_type(opt(s, "ws:response-headers"), "character")
+  expect_snapshot(error = TRUE, opt(s, "ws:request-headers") <- "test\n")
+  expect_type(send(s, c("message1", "test"), block = 500L), "integer")
+  expect_false(is.null(recv(s, block = FALSE)))
+  expect_type(send(s, "message2", block = FALSE), "integer")
+  expect_false(is.null(suppressWarnings(recv(s, mode = 9L, block = 100))))
+  expect_type(send(s, 2L, block = 500), "integer")
+  expect_s3_class(sr <- recv_aio(s, mode = "integer", timeout = 500L), "recvAio")
+  expect_false(is.null(suppressWarnings(call_aio(sr)[["data"]])))
+  expect_null(stop_aio(sr))
+  expect_s3_class(ss <- send_aio(s, "async", timeout = 500L), "sendAio")
+  expect_type(ss[], "integer")
+  expect_null(stop_aio(ss))
+  expect_type(send(s, 12.56, mode = "raw", block = 500L), "integer")
+  expect_s3_class(sr <- recv_aio(s, mode = "double", timeout = 500L, cv = cv), "recvAio")
+  expect_false(is.null(suppressWarnings(call_aio_(sr)[["data"]])))
+  expect_true(cv_value(cv) > 0L)
+  expect_type(opt(s, "ws:request-headers"), "character")
+  expect_false(is.null(opt(s, "tcp-nodelay") <- FALSE))
+  expect_snapshot(error = TRUE, opt(s, "none"))
+  expect_snapshot(error = TRUE, `opt<-`(s, "none", list()))
+  expect_type(capture.output(print(s)), "character")
+  expect_type(close(s), "integer")
+})
+test_that("Aio and nano completion methods return matching field names", {
+  expect_equal(nanonext:::.DollarNames.ncurlAio(NULL, "sta"), "status")
+  expect_equal(nanonext:::.DollarNames.recvAio(NULL, "dat"), "data")
+  expect_equal(nanonext:::.DollarNames.sendAio(NULL, "r"), "result")
+  expect_equal(length(nanonext:::.DollarNames.nano(NULL)), 0L)
+})

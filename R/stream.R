@@ -59,9 +59,16 @@
 #'
 #' @export
 #'
-stream <- function(dial = NULL, listen = NULL, textframes = FALSE,
-                   headers = NULL, tls = NULL, buffer = 65536L)
+stream <- function(
+  dial = NULL,
+  listen = NULL,
+  textframes = FALSE,
+  headers = NULL,
+  tls = NULL,
+  buffer = 65536L
+) {
   .Call(rnng_stream_open, dial, listen, textframes, headers, tls, buffer)
+}
 
 #' @rdname close
 #' @method close nanoStream
