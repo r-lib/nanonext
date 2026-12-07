@@ -40,6 +40,8 @@ Depends:
 Suggests: 
     later,
     litedown,
+    testthat (>= 3.3.0),
+    withr,
     yaml
 Enhances:
     promises
@@ -50,6 +52,8 @@ Config/build/compilation-database: true
 Config/Needs/website: tidyverse/tidytemplate
 Config/roxygen2/markdown: TRUE
 Config/roxygen2/version: 8.1.0
+Config/testthat/edition: 3
+Config/testthat/parallel: false
 Config/usethis/last-upkeep: 2026-07-11
 Encoding: UTF-8
 SystemRequirements: 'libnng' >= 1.12 and 'libmbedtls' >= 3.0 (optional,

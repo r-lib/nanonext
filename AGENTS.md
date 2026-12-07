@@ -15,8 +15,8 @@ R CMD INSTALL .
 # Build tarball then run full CRAN checks (tests + docs + examples)
 R CMD build . && R CMD check nanonext_*.tar.gz
 
-# Run tests only (uses custom minitest framework, not testthat)
-Rscript tests/tests.R
+# Install then run tests against the installed package
+R CMD INSTALL . && Rscript -e 'testthat::test_local(load_package = "installed")'
 
 # Build roxygen2 documentation
 Rscript -e 'devtools::document()'
@@ -27,8 +27,9 @@ Rscript dev/vignettes/precompile.R
 
 ### Interactive Sessions (Positron)
 
-- `tests/tests.R` exercises the **installed** package via `library(nanonext)` — it does not use `pkgload::load_all()`. After editing C or R sources, reinstall (`R CMD INSTALL .`) and restart the R session before re-testing; the previously loaded DLL otherwise masks changes.
-- Run tests in the console with `source("tests/tests.R")`; set `Sys.setenv(NOT_CRAN = "true")` first for the full suite.
+- Tests exercise the **installed** package. After editing C or R sources, reinstall (`R CMD INSTALL .`) and restart the R session before re-testing; the previously loaded DLL otherwise masks changes.
+- Run tests with `Rscript -e 'testthat::test_local(load_package = "installed")'`. This defaults to the full suite when `NOT_CRAN` is unset, including child processes, fixed ports and local servers; use `NOT_CRAN=false` for the CRAN subset.
+- Do not use `devtools::test()` as the runner: it uses `load_all()`, while child `Rscript` processes in the stream and launch-server tests load the installed copy, so the two can differ.
 - `R CMD INSTALL .` / `Rscript` / `./configure` are pre-approved shell commands (see `.claude/settings.local.json`); prefer them over ad-hoc alternatives.
 
 ### Compilation
@@ -39,7 +40,7 @@ The `configure` script detects a system `libmbedtls` (>= 3.0.0) and `libnng` (>=
 
 ### Testing
 
-Tests are in `tests/tests.R` using a custom minitest framework (defined at the top of the file). Available assertions: `test_true`, `test_false`, `test_null`, `test_notnull`, `test_zero`, `test_type`, `test_class`, `test_equal`, `test_identical`, `test_error(expr, containing = "substring")`, `test_print`, `test_library`. Some tests only run when `NOT_CRAN=true` or on specific platforms.
+Tests use testthat edition 3 and live under `tests/testthat/`. Error checks are snapshots in `tests/testthat/_snaps/`; messages are not compared on CRAN. Some tests only run when `NOT_CRAN=true` or on specific platforms.
 
 ## Core Architecture
 
