@@ -7,6 +7,15 @@ test_that("server constructors and connections validate their inputs", {
   fakestream_conn <- `class<-`("test", "nanoStreamConn")
   expect_type(capture.output(print(fakestream_conn)), "character")
 })
+test_that("HTTP server teardown uses a compatible reaper callback", {
+  skip_if_not_installed("later")
+  srv <- http_server(
+    url = "http://127.0.0.1:0",
+    handlers = handler("/", function(req) list(status = 200L, body = "OK"))
+  )
+  expect_equal(srv$start(), 0L)
+  expect_equal(srv$close(), 0L)
+})
 test_that("SSE messages include the requested fields and line breaks", {
   expect_equal(format_sse("Hello"), "data: Hello\n\n")
   expect_equal(format_sse("Hello", event = "msg"), "event: msg\ndata: Hello\n\n")
