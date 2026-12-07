@@ -664,7 +664,7 @@ options:
   If `server` is set, the server is served over HTTPS.
 
 All paths are resolved relative to the `_server.yml` file. Reading the
-configuration requires the `yaml` package.
+configuration requires the `secretbase` package (\>= 1.4.0).
 
 A complete example deployment ships with the package:
 

@@ -131,7 +131,7 @@ nc$status
 #> [1] 200
 nc$headers
 #> $date
-#> [1] "Mon, 07 Dec 2026 12:05:21 GMT"
+#> [1] "Mon, 07 Dec 2026 21:25:32 GMT"
 #> 
 #> $server
 #> [1] "cloudflare"
