@@ -38,7 +38,7 @@
 #'   - `tls`: the tls configuration arguments passed to [tls_config()]. If set,
 #'    the server will be served over https
 #'
-#' @details Requires the \pkg{yaml} and \pkg{later} packages.
+#' @details Requires the \pkg{secretbase} (>= 1.4.0) and \pkg{later} packages.
 #' @keywords internal
 #' @noRd
 launch_server <- function(settings, host = NULL, port = NULL, ...) {
@@ -54,15 +54,20 @@ launch_server <- function(settings, host = NULL, port = NULL, ...) {
     stop(sprintf("the file `%s` does not exist.", settings))
   }
 
-  if (!requireNamespace("yaml", quietly = TRUE)) {
-    stop("`launch_server()` requires `yaml` to be installed.")
+  if (
+    !requireNamespace("secretbase", quietly = TRUE) || utils::packageVersion("secretbase") < "1.4.0"
+  ) {
+    stop("`launch_server()` requires `secretbase` (>= 1.4.0) to be installed.")
   }
 
   if (!requireNamespace("later", quietly = TRUE)) {
     stop("`launch_server()` requires `later` to be installed.")
   }
 
-  cfg <- yaml::read_yaml(settings)
+  cfg <- secretbase::yamldec(readBin(settings, "raw", file.size(settings)))
+  if (!length(cfg)) {
+    stop("`settings` must contain a valid, non-empty YAML mapping.")
+  }
 
   # every path in the configuration, and every relative path the constructor
   # itself uses, is relative to the `_server.yml` file rather than the caller

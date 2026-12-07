@@ -76,7 +76,7 @@ test_that("HTTP clients, sessions, and stream constructors handle responses and 
   )
   if (is_ncurl_session(sess)) {
     sess_cleanup <- sess
-    withr::defer(suppressWarnings(try(close(sess_cleanup), silent = TRUE)), envir = environment())
+    defer(suppressWarnings(try(close(sess_cleanup), silent = TRUE)), envir = environment())
   }
   expect_true(is_ncurl_session(sess) || is_error_value(sess))
   if (is_ncurl_session(sess)) {
@@ -97,7 +97,7 @@ test_that("HTTP clients, sessions, and stream constructors handle responses and 
   )
   if (is_ncurl_session(sess)) {
     sess_cleanup2 <- sess
-    withr::defer(suppressWarnings(try(close(sess_cleanup2), silent = TRUE)), envir = environment())
+    defer(suppressWarnings(try(close(sess_cleanup2), silent = TRUE)), envir = environment())
   }
   expect_true(is_ncurl_session(sess) || is_error_value(sess))
   if (is_ncurl_session(sess)) {
@@ -112,10 +112,7 @@ test_that("HTTP clients, sessions, and stream constructors handle responses and 
   sess_all <- ncurl_session("https://postman-echo.com/get", response = TRUE, timeout = 3000L)
   if (is_ncurl_session(sess_all)) {
     sess_all_cleanup <- sess_all
-    withr::defer(
-      suppressWarnings(try(close(sess_all_cleanup), silent = TRUE)),
-      envir = environment()
-    )
+    defer(suppressWarnings(try(close(sess_all_cleanup), silent = TRUE)), envir = environment())
   }
   expect_true(is_ncurl_session(sess_all) || is_error_value(sess_all))
   if (is_ncurl_session(sess_all)) {
@@ -180,7 +177,7 @@ test_that("external echo WebSocket supports synchronous and asynchronous messagi
   })
   skip_if(!is_nano(s), "external echo WebSocket is unavailable")
   s_cleanup <- s
-  withr::defer(suppressWarnings(try(close(s_cleanup), silent = TRUE)), envir = environment())
+  defer(suppressWarnings(try(close(s_cleanup), silent = TRUE)), envir = environment())
   cv <- cv()
   expect_false(is.null(recv(s, block = 500L)))
   expect_type(opt(s, "ws:response-headers"), "character")

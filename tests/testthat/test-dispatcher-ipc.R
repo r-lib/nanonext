@@ -2,15 +2,15 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
   skip_on_cran()
   local_dispatcher_stop <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(.dispatcher_stop(x), silent = TRUE), env)
+    defer(try(.dispatcher_stop(x), silent = TRUE), env)
   }
   local_daemon_reap <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(reap(x), env, priority = "last")
+    defer(reap(x), env, priority = "last")
   }
   local_rng_kind <- function(kind, env = parent.frame()) {
     force(kind)
-    withr::defer(do.call(RNGkind, as.list(kind)), env)
+    defer(do.call(RNGkind, as.list(kind)), env)
   }
   if (.Platform$OS.type == "windows") {
     disp_poly_url <- sprintf("ipc://nanonext-dpoly-%d", Sys.getpid())
@@ -18,7 +18,7 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
     disp_poly_url <- sprintf("ipc://%s", tempfile())
   }
   disp_inproc_url <- sprintf("inproc://disp-test-%d", Sys.getpid())
-  withr::local_preserve_seed()
+  local_preserve_seed()
   local_rng_kind(RNGkind())
   RNGkind("L'Ecuyer-CMRG")
   .advance()

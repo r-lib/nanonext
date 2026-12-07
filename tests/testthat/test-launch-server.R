@@ -1,11 +1,11 @@
 test_that("launch_server validates YAML configuration and serves from child processes", {
   skip_on_cran()
   skip_if_not_installed("later")
-  skip_if_not_installed("yaml")
+  skip_if_not_installed("secretbase", minimum_version = "1.4.0")
   local_unlink <- function(path, recursive = FALSE, env = parent.frame()) {
     force(path)
     force(recursive)
-    withr::defer(unlink(path, recursive = recursive), env)
+    defer(unlink(path, recursive = recursive), env)
   }
   kill_pid <- function(pidfile) {
     if (!file.exists(pidfile)) {
@@ -24,7 +24,7 @@ test_that("launch_server validates YAML configuration and serves from child proc
   }
   local_pid_kill <- function(pidfile, env = parent.frame()) {
     force(pidfile)
-    withr::defer(kill_pid(pidfile), env)
+    defer(kill_pid(pidfile), env)
   }
   expect_snapshot(nanonext:::launch_server(1L), error = TRUE, transform = snapshot_transform)
   expect_snapshot(
@@ -40,7 +40,15 @@ test_that("launch_server validates YAML configuration and serves from child proc
   srv_yml_dir <- tempfile()
   dir.create(srv_yml_dir)
   local_unlink(srv_yml_dir, recursive = TRUE)
-  withr::local_envvar(c(HOST = NA, PORT = NA))
+  old_env <- setNames(Sys.getenv(c("HOST", "PORT"), unset = NA_character_), c("HOST", "PORT"))
+  defer({
+    Sys.unsetenv(c("HOST", "PORT"))
+    if (any(!is.na(old_env))) {
+      do.call(Sys.setenv, as.list(old_env[!is.na(old_env)]))
+    }
+  })
+  Sys.unsetenv(c("HOST", "PORT"))
+  writeLines("engine: [nanonext", file.path(srv_yml_dir, "malformed.yml"))
   writeLines("engine: plumber2", file.path(srv_yml_dir, "engine.yml"))
   writeLines("engine: nanonext", file.path(srv_yml_dir, "noctor.yml"))
   writeLines(c("engine: nanonext", "constructor: missing.R"), file.path(srv_yml_dir, "badpath.yml"))
@@ -117,6 +125,11 @@ test_that("launch_server validates YAML configuration and serves from child proc
   writeLines(
     "handler(\"/x\", function(req) list(status = 200L, body = \"x\"))",
     file.path(srv_yml_dir, "single.R")
+  )
+  expect_snapshot(
+    nanonext:::launch_server(file.path(srv_yml_dir, "malformed.yml")),
+    error = TRUE,
+    transform = snapshot_transform
   )
   expect_snapshot(
     nanonext:::launch_server(file.path(srv_yml_dir, "engine.yml")),

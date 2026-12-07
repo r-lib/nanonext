@@ -1,10 +1,10 @@
 local_websocket_test_close <- function(x, env = parent.frame()) {
   force(x)
-  withr::defer(suppressWarnings(try(close(x), silent = TRUE)), env)
+  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
 }
 local_websocket_conn_close <- function(x, env = parent.frame()) {
   force(x)
-  withr::defer(suppressWarnings(try(x$close(), silent = TRUE)), env)
+  defer(suppressWarnings(try(x$close(), silent = TRUE)), env)
 }
 test_that("WebSocket handlers exchange messages and expose request metadata", {
   skip_on_cran()

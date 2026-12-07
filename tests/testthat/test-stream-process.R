@@ -1,14 +1,14 @@
 local_stream_process_close <- function(x, env = parent.frame()) {
   force(x)
-  withr::defer(suppressWarnings(try(close(x), silent = TRUE)), env)
+  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
 }
 local_stream_process_unlink <- function(x, env = parent.frame()) {
   force(x)
-  withr::defer(unlink(x), env)
+  defer(unlink(x), env)
 }
 local_stream_process_kill <- function(pidfile, env = parent.frame()) {
   force(pidfile)
-  withr::defer(
+  defer(
     {
       if (file.exists(pidfile)) {
         pid <- tryCatch(as.integer(readLines(pidfile, n = 1L, warn = FALSE)), error = function(e) {

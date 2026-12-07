@@ -25,6 +25,14 @@
 ---
 
     Code
+      nanonext:::launch_server(file.path(srv_yml_dir, "malformed.yml"))
+    Condition
+      Error in `nanonext:::launch_server()`:
+      ! `settings` must contain a valid, non-empty YAML mapping.
+
+---
+
+    Code
       nanonext:::launch_server(file.path(srv_yml_dir, "engine.yml"))
     Condition
       Error in `nanonext:::launch_server()`:
@@ -100,7 +108,7 @@
       nanonext:::launch_server(file.path(srv_yml_dir, "ctorvec.yml"))
     Condition
       Error in `constructor_handlers()`:
-      ! `constructor` must be a scalar string.
+      ! `constructor` must be a path to an R file.
 
 ---
 

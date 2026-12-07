@@ -40,9 +40,8 @@ Depends:
 Suggests: 
     later,
     litedown,
-    testthat (>= 3.3.0),
-    withr,
-    yaml
+    secretbase (>= 1.4.0),
+    testthat (>= 3.3.0)
 Enhances:
     promises
 VignetteBuilder: 

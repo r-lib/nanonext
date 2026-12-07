@@ -1,7 +1,7 @@
 test_that("in-process dispatcher relays tasks and enforces capacity", {
   local_stop_dispatcher <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(.dispatcher_stop(x), silent = TRUE), env)
+    defer(try(.dispatcher_stop(x), silent = TRUE), env)
   }
   dseed <- c(10407L, 1L, 2L, 3L, 4L, 5L, 6L)
   durld <- sprintf("inproc://%s", basename(tempfile()))
@@ -122,7 +122,7 @@ test_that("null dispatcher handles and interrupt suspension are inert", {
 test_that("devices relay messages and validate their sockets", {
   local_stop_aio <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(stop_aio(x), env)
+    defer(stop_aio(x), env)
   }
   ds1 <- socket("pair", listen = "inproc://device1", raw = TRUE)
   local_reap(ds1)

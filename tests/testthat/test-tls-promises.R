@@ -1,6 +1,7 @@
 test_that("invalid PEM inputs produce TLS configuration errors", {
   pem <- "-----BEGIN CERTIFICATE----- -----END CERTIFICATE-----"
-  file <- withr::local_tempfile()
+  file <- tempfile()
+  defer(unlink(file))
   cat(pem, file = file)
   expect_snapshot(tls_config(client = file), error = TRUE)
   expect_snapshot(tls_config(server = file), error = TRUE)
@@ -10,7 +11,7 @@ test_that("invalid PEM inputs produce TLS configuration errors", {
 test_that("TLS certificates support network clients and local sockets", {
   local_close <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(suppressWarnings(try(close(x), silent = TRUE)), env)
+    defer(suppressWarnings(try(close(x), silent = TRUE)), env)
   }
   expect_type(cert <- write_cert(cn = "127.0.0.1"), "list")
   expect_equal(length(cert), 2L)
