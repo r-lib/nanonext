@@ -96,8 +96,8 @@ Authors:
 
 Other contributors:
 
-- Posit Software, PBC ([ROR](https://ror.org/03wc8by49)) \[copyright
-  holder, funder\]
+- Posit Software, PBC (ROR: 03wc8by49, `https://ror.org/03wc8by49`)
+  \[copyright holder, funder\]
 
 - Hibiki AI Limited \[copyright holder\]
 
@@ -111,4 +111,4 @@ Other contributors:
 
 - sakura authors (Serialization hooks) \[copyright holder\]
 
-- R Consortium ([ROR](https://ror.org/01z833950)) \[funder\]
+- R Consortium (ROR: 01z833950, `https://ror.org/01z833950`) \[funder\]
