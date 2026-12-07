@@ -1,6 +1,6 @@
 local_server_test_close <- function(x, env = parent.frame()) {
   force(x)
-  withr::defer(suppressWarnings(try(close(x), silent = TRUE)), env)
+  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
 }
 test_that("HTTP handlers process requests and canonicalize request paths", {
   skip_on_cran()

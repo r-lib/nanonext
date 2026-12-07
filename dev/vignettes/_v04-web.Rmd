@@ -504,7 +504,7 @@ options:
 - `host` / `port`: the address to listen on. Values passed by the platform take precedence, followed by the `HOST` / `PORT` environment variables, then these values, falling back to `127.0.0.1:8080`.
 - `tls`: arguments to `tls_config()`. If `server` is set, the server is served over HTTPS.
 
-All paths are resolved relative to the `_server.yml` file. Reading the configuration requires the `yaml` package.
+All paths are resolved relative to the `_server.yml` file. Reading the configuration requires the `secretbase` package (>= 1.4.0).
 
 A complete example deployment ships with the package:
 

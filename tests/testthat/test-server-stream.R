@@ -3,11 +3,11 @@ test_that("streaming handlers support SSE, methods, prefixes, and multiple chunk
   skip_if_not_installed("later")
   local_close <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(close(x), silent = TRUE), env)
+    defer(try(close(x), silent = TRUE), env)
   }
   local_connection_close <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(x$close(), silent = TRUE), env)
+    defer(try(x$close(), silent = TRUE), env)
   }
   stream_conn <- NULL
   stream_closed <- FALSE

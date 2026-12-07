@@ -1,7 +1,7 @@
 test_that("RNG advancement preserves external state after the test", {
-  withr::local_preserve_seed()
+  local_preserve_seed()
   rng_kind <- RNGkind()
-  withr::defer(do.call(RNGkind, as.list(rng_kind)))
+  defer(do.call(RNGkind, as.list(rng_kind)))
   expect_null(write_stdout(""))
   expect_false(identical(get0(".Random.seed"), {
     .advance()

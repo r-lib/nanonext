@@ -3,7 +3,7 @@ test_that("noninteractive stdin signals a condition variable and closes cleanly"
   skip_if(interactive(), "stdin reader requires a noninteractive session")
   local_close <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(close(x), silent = TRUE), env)
+    defer(try(close(x), silent = TRUE), env)
   }
   cv <- cv()
   f <- file("stdin", open = "r")

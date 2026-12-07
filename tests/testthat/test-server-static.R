@@ -3,12 +3,12 @@ test_that("static, directory, inline, and redirect handlers serve content safely
   skip_if_not_installed("later")
   local_close <- function(x, env = parent.frame()) {
     force(x)
-    withr::defer(try(close(x), silent = TRUE), env)
+    defer(try(close(x), silent = TRUE), env)
   }
   local_unlink <- function(path, recursive = FALSE, env = parent.frame()) {
     force(path)
     force(recursive)
-    withr::defer(unlink(path, recursive = recursive), env)
+    defer(unlink(path, recursive = recursive), env)
   }
   expect_true(inherits(
     suppressWarnings(handler_directory("/bad", "/nonexistent/directory")),
