@@ -27,6 +27,8 @@
 #      valgrind runs).
 #   5. Upstream bug fix -- message leak in nni_msgq_aio_put() when the aio is
 #      already closed (caught by valgrind runs).
+#   6. Upstream bug fix -- HTTP server reaper callback function-type mismatch
+#      (caught by clang UBSan).
 
 set -e
 
@@ -255,6 +257,16 @@ echo "5. msgq put message leak fix ..."
 # apply the same convention here.
 patch_perl core/msgqueue.c '
   s/(nni_msgq_aio_put\(nni_msgq \*mq, nni_aio \*aio\)\n\{\n\tint rv;\n\n\tif \(nni_aio_begin\(aio\) != 0\) \{\n)\t\treturn;/$1\t\tnni_msg_free(nni_aio_get_msg(aio));\n\t\tnni_aio_set_msg(aio, NULL);\n\t\treturn;/;
+'
+
+# ---------------------------------------------------------------------------
+echo "6. HTTP server reaper callback function-type fix ..."
+
+# Calling through a cast function pointer is undefined behaviour even when the
+# pointed-to type is layout-compatible with void *. Match nni_cb exactly.
+patch_perl supplemental/http/http_server.c '
+  s/static void http_server_fini\(nni_http_server \*\);\n\nstatic nni_reap_list/static void http_server_fini(nni_http_server *);\n\nstatic void\nhttp_server_fini_cb(void *arg)\n{\n\thttp_server_fini((nni_http_server *) arg);\n}\n\nstatic nni_reap_list/;
+  s/\.rl_func   = \(nni_cb\) http_server_fini,/.rl_func   = http_server_fini_cb,/;
 '
 
 echo "=== patch_nng.sh complete ==="
