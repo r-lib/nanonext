@@ -61,8 +61,8 @@
 <span id="cb1-4"><a href="#cb1-4" tabindex="-1"></a><span class="co"># Build tarball then run full CRAN checks (tests + docs + examples)</span></span>
 <span id="cb1-5"><a href="#cb1-5" tabindex="-1"></a><span class="ex">R</span> CMD build . <span class="kw">&amp;&amp;</span> <span class="ex">R</span> CMD check nanonext_<span class="pp">*</span>.tar.gz</span>
 <span id="cb1-6"><a href="#cb1-6" tabindex="-1"></a></span>
-<span id="cb1-7"><a href="#cb1-7" tabindex="-1"></a><span class="co"># Run tests only (uses custom minitest framework, not testthat)</span></span>
-<span id="cb1-8"><a href="#cb1-8" tabindex="-1"></a><span class="ex">Rscript</span> tests/tests.R</span>
+<span id="cb1-7"><a href="#cb1-7" tabindex="-1"></a><span class="co"># Install then run tests against the installed package</span></span>
+<span id="cb1-8"><a href="#cb1-8" tabindex="-1"></a><span class="ex">R</span> CMD INSTALL . <span class="kw">&amp;&amp;</span> <span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'testthat::test_local(load_package = "installed")'</span></span>
 <span id="cb1-9"><a href="#cb1-9" tabindex="-1"></a></span>
 <span id="cb1-10"><a href="#cb1-10" tabindex="-1"></a><span class="co"># Build roxygen2 documentation</span></span>
 <span id="cb1-11"><a href="#cb1-11" tabindex="-1"></a><span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'devtools::document()'</span></span>
@@ -71,9 +71,9 @@
 <span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a><span class="ex">Rscript</span> dev/vignettes/precompile.R</span></code></pre></div>
 <div class="section level3">
 <h3 id="interactive-sessions-positron">Interactive Sessions (Positron)<a class="anchor" aria-label="anchor" href="#interactive-sessions-positron"></a></h3>
-<ul><li>
-<code>tests/tests.R</code> exercises the <strong>installed</strong> package via <code><a href="https://nanonext.r-lib.org">library(nanonext)</a></code> — it does not use <code>pkgload::load_all()</code>. After editing C or R sources, reinstall (<code>R CMD INSTALL .</code>) and restart the R session before re-testing; the previously loaded DLL otherwise masks changes.</li>
-<li>Run tests in the console with <code>source("tests/tests.R")</code>; set <code>Sys.setenv(NOT_CRAN = "true")</code> first for the full suite.</li>
+<ul><li>Tests exercise the <strong>installed</strong> package. After editing C or R sources, reinstall (<code>R CMD INSTALL .</code>) and restart the R session before re-testing; the previously loaded DLL otherwise masks changes.</li>
+<li>Run tests with <code>Rscript -e 'testthat::test_local(load_package = "installed")'</code>. This defaults to the full suite when <code>NOT_CRAN</code> is unset, including child processes, fixed ports and local servers; use <code>NOT_CRAN=false</code> for the CRAN subset.</li>
+<li>Do not use <code>devtools::test()</code> as the runner: it uses <code>load_all()</code>, while child <code>Rscript</code> processes in the stream and launch-server tests load the installed copy, so the two can differ.</li>
 <li>
 <code>R CMD INSTALL .</code> / <code>Rscript</code> / <code>./configure</code> are pre-approved shell commands (see <code>.claude/settings.local.json</code>); prefer them over ad-hoc alternatives.</li>
 </ul></div>
@@ -84,7 +84,7 @@
 </div>
 <div class="section level3">
 <h3 id="testing">Testing<a class="anchor" aria-label="anchor" href="#testing"></a></h3>
-<p>Tests are in <code>tests/tests.R</code> using a custom minitest framework (defined at the top of the file). Available assertions: <code>test_true</code>, <code>test_false</code>, <code>test_null</code>, <code>test_notnull</code>, <code>test_zero</code>, <code>test_type</code>, <code>test_class</code>, <code>test_equal</code>, <code>test_identical</code>, <code>test_error(expr, containing = "substring")</code>, <code>test_print</code>, <code>test_library</code>. Some tests only run when <code>NOT_CRAN=true</code> or on specific platforms.</p>
+<p>Tests use testthat edition 3 and live under <code>tests/testthat/</code>. Error checks are snapshots in <code>tests/testthat/_snaps/</code>; messages are not compared on CRAN. Some tests only run when <code>NOT_CRAN=true</code> or on specific platforms.</p>
 </div>
 </div>
 <div class="section level2">
