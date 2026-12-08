@@ -89,3 +89,104 @@ test_that("IP addresses are character values", {
   expect_type(ip_addr(), "character")
   expect_type(names(ip_addr()), "character")
 })
+
+test_that("recvAio promises fulfill, reject, resolve cached values, and cache promises", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  skip_if_not_installed("promises")
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  receiver <- socket("pair", listen = url)
+  local_reap(receiver)
+  sender <- socket("pair", dial = url)
+  local_reap(sender)
+
+  aio <- recv_aio(receiver, "character", timeout = 5000L)
+  promise <- promises::as.promise(aio)
+  expect_identical(promises::as.promise(aio), promise)
+  fulfilled <- NULL
+  rejected <- NULL
+  promises::then(promise, function(value) fulfilled <<- value, function(error) {
+    rejected <<- conditionMessage(error)
+  })
+  expect_equal(send(sender, "fulfilled", mode = "raw", block = 5000L), 0L)
+  for (i in seq_len(10000L)) {
+    if (!is.null(fulfilled) || !is.null(rejected)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_identical(fulfilled, "fulfilled")
+  expect_null(rejected)
+
+  aio <- recv_aio(receiver, "character", timeout = 5000L)
+  expect_equal(send(sender, "already resolved", mode = "raw", block = 5000L), 0L)
+  call_aio(aio)
+  fulfilled <- NULL
+  promises::then(promises::as.promise(aio), function(value) fulfilled <<- value)
+  for (i in seq_len(10000L)) {
+    if (!is.null(fulfilled)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_identical(fulfilled, "already resolved")
+
+  aio <- recv_aio(receiver, timeout = 10L)
+  fulfilled <- NULL
+  promises::then(promises::as.promise(aio), function(value) fulfilled <<- value, function(error) {
+    rejected <<- conditionMessage(error)
+  })
+  for (i in seq_len(10000L)) {
+    if (!is.null(fulfilled) || !is.null(rejected)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_null(fulfilled)
+  expect_identical(rejected, "5 | Timed out")
+})
+
+test_that("ncurlAio promises resolve response lists and reject transport errors", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  skip_if_not_installed("promises")
+  server <- http_server(
+    "http://127.0.0.1:0",
+    handler_inline("/ok", "static body", content_type = "text/plain")
+  )
+  defer(suppressWarnings(try(server$close(), silent = TRUE)))
+  expect_equal(server$start(), 0L)
+  aio <- ncurl_aio(paste0(server$url, "/ok"), response = "content-type", timeout = 5000L)
+  promise <- promises::as.promise(aio)
+  expect_identical(promises::as.promise(aio), promise)
+  fulfilled <- NULL
+  rejected <- NULL
+  promises::then(promise, function(value) fulfilled <<- value, function(error) {
+    rejected <<- conditionMessage(error)
+  })
+  for (i in seq_len(10000L)) {
+    if (!is.null(fulfilled) || !is.null(rejected)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_null(rejected)
+  expect_identical(names(fulfilled), c("status", "headers", "data"))
+  expect_equal(fulfilled$status, 200L)
+  expect_identical(fulfilled$headers, list(`content-type` = "text/plain"))
+  expect_identical(fulfilled$data, "static body")
+
+  aio <- ncurl_aio("http")
+  fulfilled <- NULL
+  promises::then(promises::as.promise(aio), function(value) fulfilled <<- value, function(error) {
+    rejected <<- conditionMessage(error)
+  })
+  for (i in seq_len(10000L)) {
+    if (!is.null(fulfilled) || !is.null(rejected)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_null(fulfilled)
+  expect_match(rejected, "Invalid argument", fixed = TRUE)
+})

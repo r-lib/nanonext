@@ -600,7 +600,12 @@ uint8_t nano_matcharg(const SEXP mode) {
 
 SEXP rnng_eval_safe(SEXP arg) {
 
-  return R_ToplevelExec(nano_eval_safe, arg) ? nano_eval_res : Rf_allocVector(RAWSXP, 1);
+  if (R_ToplevelExec(nano_eval_safe, arg))
+    return nano_eval_res;
+
+  SEXP res = Rf_allocVector(RAWSXP, 1);
+  RAW(res)[0] = 0;
+  return res;
 
 }
 

@@ -3,7 +3,7 @@
 #### Updates
 
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.
-* `launch_server()` now reads `_server.yml` configuration files using 'secretbase' (>= 1.4.0) instead of 'yaml'.
+* `reply()` now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.
 
 # nanonext 1.10.4
 

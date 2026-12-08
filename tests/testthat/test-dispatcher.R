@@ -165,3 +165,18 @@ test_that("invalid dispatcher strings return inert values", {
     c(used = NA_real_, peak = NA_real_, capacity = NA_real_)
   )
 })
+
+test_that("a device can reflect messages through one raw socket", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  reflector <- socket("pair", listen = url, raw = TRUE)
+  local_reap(reflector)
+  client <- socket("pair", dial = url)
+  local_reap(client)
+  dev <- device_aio(reflector)
+  defer(stop_aio(dev))
+  expect_identical(unresolved(dev), TRUE)
+  expect_equal(send(client, "reflect", mode = "raw", block = 5000L), 0L)
+  expect_identical(recv(client, "character", block = 5000L), "reflect")
+  expect_null(stop_aio(dev))
+  expect_equal(as.integer(dev$result), 20L)
+})

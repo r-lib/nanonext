@@ -157,6 +157,11 @@ test_that("version, error, timing, URL, random, and status utilities retain thei
   expect_equal(length(urlp), 7L)
   expect_true(all(nzchar(parse_url("wss://use:r@[::1]/path?q=1#name"))))
   expect_type(random(), "character")
+  local_preserve_seed()
+  set.seed(42L)
+  seed <- .Random.seed
+  expect_length(random(c(4L, 1024L), convert = FALSE), 4L)
+  expect_identical(.Random.seed, seed)
   expect_equal(nchar(random(1)), 2L)
   expect_equal(nchar(random(1024)), 2048L)
   expect_equal(length(random(4L, convert = FALSE)), 4L)
@@ -165,8 +170,23 @@ test_that("version, error, timing, URL, random, and status utilities retain thei
   expect_snapshot(error = TRUE, random(-1))
   expect_snapshot(error = TRUE, random("test"))
   expect_snapshot(error = TRUE, parse_url("tcp:/"))
+  expect_identical(
+    parse_url("WSS://use:r@[::1]:444/path?q=1#name"),
+    c(
+      scheme = "wss",
+      userinfo = "use:r",
+      hostname = "::1",
+      port = "444",
+      path = "/path",
+      query = "q=1",
+      fragment = "name"
+    )
+  )
   expect_equal(unname(parse_url("://missing/scheme")["scheme"]), "")
   expect_equal(unname(parse_url("tcp://")["port"]), "")
+  expect_identical(status_code(200L), "200 | OK")
+  expect_identical(status_code(418L), "418 | I'm a teapot")
+  expect_identical(status_code(599L), "599 | Unknown HTTP Status")
   for (i in c(100:103, 200:208, 226, 300:308, 400:426, 428:431, 451, 500:511, 600)) {
     expect_type(status_code(i), "character")
   }
@@ -208,5 +228,68 @@ test_that("Aio and nano completion methods return matching field names", {
   expect_equal(nanonext:::.DollarNames.ncurlAio(NULL, "sta"), "status")
   expect_equal(nanonext:::.DollarNames.recvAio(NULL, "dat"), "data")
   expect_equal(nanonext:::.DollarNames.sendAio(NULL, "r"), "result")
+  expect_identical(nanonext:::.DollarNames.recvAio(NULL, "x"), character())
+  expect_identical(nanonext:::.DollarNames.sendAio(NULL, "x"), character())
   expect_equal(length(nanonext:::.DollarNames.nano(NULL)), 0L)
+})
+
+test_that("local HTTP clients honor redirects, headers, binary bodies, and sessions", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  payload <- as.raw(c(65L, 0L, 66L, 255L))
+  target <- http_server(
+    "http://127.0.0.1:0",
+    handler_inline("/target", payload, content_type = "application/octet-stream")
+  )
+  defer(suppressWarnings(try(target$close(), silent = TRUE)))
+  expect_equal(target$start(), 0L)
+  target_url <- paste0(target$url, "/target")
+  source <- http_server(
+    "http://127.0.0.1:0",
+    list(
+      handler_inline("/text", "hello", content_type = "text/plain"),
+      handler_redirect("/redirect", target_url, status = 302L)
+    )
+  )
+  defer(suppressWarnings(try(source$close(), silent = TRUE)))
+  expect_equal(source$start(), 0L)
+
+  plain <- ncurl(
+    paste0(source$url, "/text"),
+    response = c("content-type", "missing"),
+    timeout = 5000L
+  )
+  expect_identical(names(plain), c("status", "headers", "data"))
+  expect_equal(plain$status, 200L)
+  expect_identical(plain$headers, list(`content-type` = "text/plain", missing = NULL))
+  expect_identical(plain$data, "hello")
+
+  redirect <- ncurl(paste0(source$url, "/redirect"), timeout = 5000L)
+  expect_equal(redirect$status, 302L)
+  expect_identical(redirect$headers, list(Location = target_url))
+  followed <- ncurl(
+    paste0(source$url, "/redirect"),
+    convert = FALSE,
+    follow = TRUE,
+    response = "content-type",
+    timeout = 5000L
+  )
+  expect_equal(followed$status, 200L)
+  expect_identical(followed$headers, list(`content-type` = "application/octet-stream"))
+  expect_identical(followed$data, payload)
+
+  session <- ncurl_session(paste0(source$url, "/text"), response = "content-type", timeout = 5000L)
+  expect_s3_class(session, "ncurlSession")
+  defer(suppressWarnings(try(close(session), silent = TRUE)))
+  first <- transact(session)
+  second <- transact(session)
+  expect_identical(
+    first,
+    list(status = 200L, headers = list(`content-type` = "text/plain"), data = "hello")
+  )
+  expect_identical(second, first)
+  expect_equal(close(session), 0L)
+  closed <- transact(session)
+  expect_equal(vapply(closed, as.integer, integer(1L)), c(status = 7L, headers = 7L, data = 7L))
+  expect_equal(as.integer(suppressWarnings(close(session))), 7L)
 })

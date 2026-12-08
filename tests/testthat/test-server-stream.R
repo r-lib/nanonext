@@ -123,3 +123,51 @@ test_that("streaming handlers support SSE, methods, prefixes, and multiple chunk
     skip("SSE stream is unavailable")
   }
 })
+
+test_that("server shutdown closes an active stream and runs on_close once", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  connection <- NULL
+  closed <- 0L
+  server <- http_server(
+    "http://127.0.0.1:0",
+    handler_stream(
+      "/stream",
+      on_request = function(conn, req) {
+        connection <<- conn
+        conn$send("chunk")
+      },
+      on_close = function(conn) closed <<- closed + 1L
+    )
+  )
+  defer(suppressWarnings(try(server$close(), silent = TRUE)))
+  expect_equal(server$start(), 0L)
+  aio <- ncurl_aio(paste0(server$url, "/stream"), timeout = 5000L)
+  for (i in seq_len(10000L)) {
+    if (!is.null(connection)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  expect_s3_class(connection, "nanoStreamConn")
+  expect_identical(unresolved(aio), TRUE)
+  expect_equal(server$close(), 0L)
+  for (i in seq_len(10000L)) {
+    if (closed > 0L && !unresolved(aio)) {
+      break
+    }
+    run_event_loop(1L)
+  }
+  run_event_loop(100L)
+  expect_identical(closed, 1L)
+  expect_identical(unresolved(aio), FALSE)
+  expect_s3_class(aio$data, "errorValue")
+})
+
+test_that("SSE formatting handles empty, multiline, and metadata fields", {
+  expect_identical(format_sse(""), "data: \n\n")
+  expect_identical(
+    format_sse("line 1\nline 2", event = "update", id = 2L, retry = "100"),
+    "event: update\nid: 2\nretry: 100\ndata: line 1\ndata: line 2\n\n"
+  )
+})
