@@ -1,7 +1,3 @@
-local_server_test_close <- function(x, env = parent.frame()) {
-  force(x)
-  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
-}
 test_that("HTTP handlers process requests and canonicalize request paths", {
   skip_on_cran()
   skip_if_not_installed("later")
@@ -249,17 +245,12 @@ test_that("server shutdown cancels queued dynamic requests", {
       list(status = 200L, body = "unexpected")
     })
   )
-  defer(suppressWarnings(try(server$close(), silent = TRUE)))
+  local_server_test_close(server)
   expect_equal(server$start(), 0L)
   aio <- ncurl_aio(paste0(server$url, "/pending"), timeout = 5000L)
   Sys.sleep(0.5)
   expect_equal(server$close(), 0L)
-  for (i in seq_len(10000L)) {
-    if (!unresolved(aio)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !unresolved(aio))
   run_event_loop(100L)
   expect_identical(called, 0L)
   expect_identical(unresolved(aio), FALSE)

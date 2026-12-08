@@ -241,7 +241,7 @@ test_that("local HTTP clients honor redirects, headers, binary bodies, and sessi
     "http://127.0.0.1:0",
     handler_inline("/target", payload, content_type = "application/octet-stream")
   )
-  defer(suppressWarnings(try(target$close(), silent = TRUE)))
+  local_server_test_close(target)
   expect_equal(target$start(), 0L)
   target_url <- paste0(target$url, "/target")
   source <- http_server(
@@ -251,7 +251,7 @@ test_that("local HTTP clients honor redirects, headers, binary bodies, and sessi
       handler_redirect("/redirect", target_url, status = 302L)
     )
   )
-  defer(suppressWarnings(try(source$close(), silent = TRUE)))
+  local_server_test_close(source)
   expect_equal(source$start(), 0L)
 
   plain <- ncurl(
@@ -259,10 +259,14 @@ test_that("local HTTP clients honor redirects, headers, binary bodies, and sessi
     response = c("content-type", "missing"),
     timeout = 5000L
   )
-  expect_identical(names(plain), c("status", "headers", "data"))
-  expect_equal(plain$status, 200L)
-  expect_identical(plain$headers, list(`content-type` = "text/plain", missing = NULL))
-  expect_identical(plain$data, "hello")
+  expect_identical(
+    plain,
+    list(
+      status = 200L,
+      headers = list(`content-type` = "text/plain", missing = NULL),
+      data = "hello"
+    )
+  )
 
   redirect <- ncurl(paste0(source$url, "/redirect"), timeout = 5000L)
   expect_equal(redirect$status, 302L)
@@ -274,9 +278,10 @@ test_that("local HTTP clients honor redirects, headers, binary bodies, and sessi
     response = "content-type",
     timeout = 5000L
   )
-  expect_equal(followed$status, 200L)
-  expect_identical(followed$headers, list(`content-type` = "application/octet-stream"))
-  expect_identical(followed$data, payload)
+  expect_identical(
+    followed,
+    list(status = 200L, headers = list(`content-type` = "application/octet-stream"), data = payload)
+  )
 
   session <- ncurl_session(paste0(source$url, "/text"), response = "content-type", timeout = 5000L)
   expect_s3_class(session, "ncurlSession")

@@ -140,24 +140,14 @@ test_that("server shutdown closes an active stream and runs on_close once", {
       on_close = function(conn) closed <<- closed + 1L
     )
   )
-  defer(suppressWarnings(try(server$close(), silent = TRUE)))
+  local_server_test_close(server)
   expect_equal(server$start(), 0L)
   aio <- ncurl_aio(paste0(server$url, "/stream"), timeout = 5000L)
-  for (i in seq_len(10000L)) {
-    if (!is.null(connection)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(connection))
   expect_s3_class(connection, "nanoStreamConn")
   expect_identical(unresolved(aio), TRUE)
   expect_equal(server$close(), 0L)
-  for (i in seq_len(10000L)) {
-    if (closed > 0L && !unresolved(aio)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() closed > 0L && !unresolved(aio))
   run_event_loop(100L)
   expect_identical(closed, 1L)
   expect_identical(unresolved(aio), FALSE)

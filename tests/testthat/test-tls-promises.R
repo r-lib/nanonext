@@ -109,12 +109,7 @@ test_that("recvAio promises fulfill, reject, resolve cached values, and cache pr
     rejected <<- conditionMessage(error)
   })
   expect_equal(send(sender, "fulfilled", mode = "raw", block = 5000L), 0L)
-  for (i in seq_len(10000L)) {
-    if (!is.null(fulfilled) || !is.null(rejected)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(fulfilled) || !is.null(rejected))
   expect_identical(fulfilled, "fulfilled")
   expect_null(rejected)
 
@@ -123,12 +118,7 @@ test_that("recvAio promises fulfill, reject, resolve cached values, and cache pr
   call_aio(aio)
   fulfilled <- NULL
   promises::then(promises::as.promise(aio), function(value) fulfilled <<- value)
-  for (i in seq_len(10000L)) {
-    if (!is.null(fulfilled)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(fulfilled))
   expect_identical(fulfilled, "already resolved")
 
   aio <- recv_aio(receiver, timeout = 10L)
@@ -136,12 +126,7 @@ test_that("recvAio promises fulfill, reject, resolve cached values, and cache pr
   promises::then(promises::as.promise(aio), function(value) fulfilled <<- value, function(error) {
     rejected <<- conditionMessage(error)
   })
-  for (i in seq_len(10000L)) {
-    if (!is.null(fulfilled) || !is.null(rejected)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(fulfilled) || !is.null(rejected))
   expect_null(fulfilled)
   expect_identical(rejected, "5 | Timed out")
 })
@@ -154,7 +139,7 @@ test_that("ncurlAio promises resolve response lists and reject transport errors"
     "http://127.0.0.1:0",
     handler_inline("/ok", "static body", content_type = "text/plain")
   )
-  defer(suppressWarnings(try(server$close(), silent = TRUE)))
+  local_server_test_close(server)
   expect_equal(server$start(), 0L)
   aio <- ncurl_aio(paste0(server$url, "/ok"), response = "content-type", timeout = 5000L)
   promise <- promises::as.promise(aio)
@@ -164,29 +149,19 @@ test_that("ncurlAio promises resolve response lists and reject transport errors"
   promises::then(promise, function(value) fulfilled <<- value, function(error) {
     rejected <<- conditionMessage(error)
   })
-  for (i in seq_len(10000L)) {
-    if (!is.null(fulfilled) || !is.null(rejected)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(fulfilled) || !is.null(rejected))
   expect_null(rejected)
-  expect_identical(names(fulfilled), c("status", "headers", "data"))
-  expect_equal(fulfilled$status, 200L)
-  expect_identical(fulfilled$headers, list(`content-type` = "text/plain"))
-  expect_identical(fulfilled$data, "static body")
+  expect_identical(
+    fulfilled,
+    list(status = 200L, headers = list(`content-type` = "text/plain"), data = "static body")
+  )
 
   aio <- ncurl_aio("http")
   fulfilled <- NULL
   promises::then(promises::as.promise(aio), function(value) fulfilled <<- value, function(error) {
     rejected <<- conditionMessage(error)
   })
-  for (i in seq_len(10000L)) {
-    if (!is.null(fulfilled) || !is.null(rejected)) {
-      break
-    }
-    run_event_loop(1L)
-  }
+  run_until(\() !is.null(fulfilled) || !is.null(rejected))
   expect_null(fulfilled)
   expect_match(rejected, "Invalid argument", fixed = TRUE)
 })

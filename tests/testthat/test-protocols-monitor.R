@@ -1,3 +1,12 @@
+wait_for_pipes <- function(socket, n) {
+  for (i in seq_len(500L)) {
+    if (stat(socket, "pipes") == n) {
+      break
+    }
+    msleep(10L)
+  }
+}
+
 test_that("survey, poly, and monitor operations preserve event ordering", {
   cv <- cv()
   surv <- nano(protocol = "surveyor", listen = "inproc://sock1", dial = "inproc://sock2")
@@ -157,12 +166,7 @@ test_that("pub/sub filters messages throughout the subscription lifecycle", {
   sub <- socket("sub", dial = url)
   local_reap(sub)
   subscribe(sub, "topic")
-  for (i in seq_len(500L)) {
-    if (stat(pub, "pipes") > 0L) {
-      break
-    }
-    msleep(10L)
-  }
+  wait_for_pipes(pub, 1L)
   expect_equal(stat(pub, "pipes"), 1L)
   expect_equal(send(pub, c("topic", "one"), mode = "raw", block = 5000L), 0L)
   expect_identical(recv(sub, "character", block = 5000L), c("topic", "one"))
@@ -187,12 +191,7 @@ test_that("surveyors receive respondent replies before the deadline", {
   respondent <- socket("respondent", dial = url)
   local_reap(respondent)
   survey_time(surveyor, 10000L)
-  for (i in seq_len(500L)) {
-    if (stat(surveyor, "pipes") > 0L) {
-      break
-    }
-    msleep(10L)
-  }
+  wait_for_pipes(surveyor, 1L)
   expect_equal(stat(surveyor, "pipes"), 1L)
   expect_equal(send(surveyor, "question", block = 5000L), 0L)
   expect_identical(recv(respondent, block = 5000L), "question")
@@ -210,12 +209,7 @@ test_that("bus and pipeline protocols deliver to their peers", {
   local_reap(bus2)
   bus3 <- socket("bus", dial = url)
   local_reap(bus3)
-  for (i in seq_len(500L)) {
-    if (stat(bus1, "pipes") == 2L) {
-      break
-    }
-    msleep(10L)
-  }
+  wait_for_pipes(bus1, 2L)
   expect_equal(stat(bus1, "pipes"), 2L)
   expect_equal(send(bus1, "from bus1", mode = "raw", block = 5000L), 0L)
   expect_identical(recv(bus2, "character", block = 5000L), "from bus1")

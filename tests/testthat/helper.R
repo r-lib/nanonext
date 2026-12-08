@@ -26,6 +26,20 @@ local_reap <- function(x, env = parent.frame()) {
   defer(reap(x), env)
 }
 
+local_server_test_close <- function(x, env = parent.frame()) {
+  force(x)
+  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
+}
+
+run_until <- function(condition) {
+  for (i in seq_len(10000L)) {
+    if (condition()) {
+      break
+    }
+    run_event_loop(1L)
+  }
+}
+
 snapshot_transform <- function(x) {
   path <- tempdir()
   x <- gsub(path, "<tempdir>", x, fixed = TRUE)

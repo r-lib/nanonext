@@ -287,16 +287,7 @@ test_that("serial receives recover invalid payloads and preserve edge values", {
   local_reap(receiver)
   payload <- as.raw(c(1L, 2L, 3L, 0L, 255L))
   expect_equal(send(sender, payload, mode = "raw", block = 5000L), 0L)
-  warning <- NULL
-  value <- withCallingHandlers(
-    recv(receiver, mode = "serial", block = 5000L),
-    warning = function(cnd) {
-      warning <<- cnd
-      invokeRestart("muffleWarning")
-    }
-  )
-  expect_s3_class(warning, "warning")
-  expect_identical(conditionMessage(warning), "received data could not be unserialized")
+  expect_snapshot(value <- recv(receiver, mode = "serial", block = 5000L))
   expect_identical(value, payload)
 
   values <- list(
