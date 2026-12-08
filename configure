@@ -11,6 +11,11 @@ MBEDTLS_CFLAGS=""
 MBEDTLS_LIBS="-lmbedtls -lmbedx509 -lmbedcrypto"
 NNG_CFLAGS=""
 NNG_LIBS="-lnng"
+OPENSSL_CFLAGS=""
+OPENSSL_LIBS="-lssl -lcrypto"
+USE_OPENSSL=0
+SYSTEM_NNG=0
+SYSTEM_MBEDTLS=0
 
 # Find compiler and export flags
 CC=`"${R_HOME}/bin/R" CMD config CC`
@@ -34,7 +39,92 @@ then
   PKG_LIBS="$PKG_LIBS -latomic"
 fi
 
-# Force build bundled libs
+# Detect a system libnng (if present it is typically built with OpenSSL)
+if [ -z "$NANONEXT_LIBS" ]; then
+
+if [ "$INCLUDE_DIR" ] || [ "$LIB_DIR" ]
+then
+  NNG_CFLAGS="-I$INCLUDE_DIR"
+  NNG_LIBS="-L$LIB_DIR $NNG_LIBS"
+elif [ -d "/usr/local/include/nng" ]
+then
+  NNG_CFLAGS="-I/usr/local/include"
+  NNG_LIBS="-L/usr/local/lib $NNG_LIBS"
+elif [ -d "/usr/include/nng" ]
+then
+  NNG_CFLAGS="-I/usr/include"
+  NNG_LIBS="-L/usr/lib $NNG_LIBS"
+elif [ -d "/usr/local/opt/nng" ]
+then
+  NNG_CFLAGS="-I/usr/local/opt/nng/include"
+  NNG_LIBS="-L/usr/local/opt/nng/lib $NNG_LIBS"
+fi
+
+echo "#include <nng/nng.h>
+int main() {
+#if NNG_MAJOR_VERSION < 1 || NNG_MAJOR_VERSION == 1 && NNG_MINOR_VERSION < 9
+    *(void *) 0 = 0;
+#endif
+}" | ${CC} ${NNG_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
+
+else
+  echo "NANONEXT_LIBS is set... skipping detection"
+  false
+fi
+
+if [ $? -eq 0 ]
+then
+  SYSTEM_NNG=1
+  echo "Found 'libnng' $NNG_CFLAGS"
+fi
+
+# If a system libnng is used, prefer OpenSSL as the TLS backend for the
+# package's own cryptographic functions (distro 'libnng' is typically built
+# with OpenSSL), requiring no Mbed TLS at all. Otherwise fall back to Mbed TLS.
+if [ -z "$NANONEXT_LIBS" ] && [ "$SYSTEM_NNG" = "1" ]; then
+
+# Find OpenSSL and verify it compiles and links
+if [ "$INCLUDE_DIR" ] || [ "$LIB_DIR" ]
+then
+  OPENSSL_CFLAGS="-I$INCLUDE_DIR"
+  OPENSSL_LIBS="-L$LIB_DIR $OPENSSL_LIBS"
+elif [ -d "/usr/local/include/openssl" ]
+then
+  OPENSSL_CFLAGS="-I/usr/local/include"
+  OPENSSL_LIBS="-L/usr/local/lib $OPENSSL_LIBS"
+elif [ -d "/usr/include/openssl" ]
+then
+  OPENSSL_CFLAGS="-I/usr/include"
+  OPENSSL_LIBS="-L/usr/lib $OPENSSL_LIBS"
+elif [ -d "/usr/local/opt/openssl" ]
+then
+  OPENSSL_CFLAGS="-I/usr/local/opt/openssl/include"
+  OPENSSL_LIBS="-L/usr/local/opt/openssl/lib $OPENSSL_LIBS"
+fi
+echo "#include <openssl/opensslv.h>
+int main() {
+#if OPENSSL_VERSION_MAJOR < 1
+    *(void *) 0 = 0;
+#endif
+    return 0;
+}" | ${CC} ${OPENSSL_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
+
+else
+  echo "NANONEXT_LIBS is set... skipping detection"
+  false
+fi
+
+if [ $? -eq 0 ]
+then
+  echo "Found 'openssl' $OPENSSL_CFLAGS"
+  USE_OPENSSL=1
+else
+  echo "OpenSSL not found - using Mbed TLS"
+fi
+
+# --- Mbed TLS resolution (only when not using OpenSSL) ---
+if [ "$USE_OPENSSL" != "1" ]; then
+
 if [ -z "$NANONEXT_LIBS" ]; then
 
 # Find MbedTLS and compile if necessary
@@ -105,82 +195,61 @@ then
   rm -rf mbedtls-$TLS_VER
 else
   echo "Found 'libmbedtls' $MBEDTLS_CFLAGS"
-  PKG_CFLAGS="$MBEDTLS_CFLAGS $PKG_CFLAGS"
-  PKG_LIBS="$MBEDTLS_LIBS $PKG_LIBS"
+  SYSTEM_MBEDTLS=1
 fi
 
-# Force build bundled libs
-if [ -z "$NANONEXT_LIBS" ]; then
-
-# Find NNG and compile if necessary
-if [ "$INCLUDE_DIR" ] || [ "$LIB_DIR" ]
-then
-  NNG_CFLAGS="-I$INCLUDE_DIR"
-  NNG_LIBS="-L$LIB_DIR $NNG_LIBS"
-elif [ -d "/usr/local/include/nng" ]
-then
-  NNG_CFLAGS="-I/usr/local/include"
-  NNG_LIBS="-L/usr/local/lib $NNG_LIBS"
-elif [ -d "/usr/include/nng" ]
-then
-  NNG_CFLAGS="-I/usr/include"
-  NNG_LIBS="-L/usr/lib $NNG_LIBS"
-elif [ -d "/usr/local/opt/nng" ]
-then
-  NNG_CFLAGS="-I/usr/local/opt/nng/include"
-  NNG_LIBS="-L/usr/local/opt/nng/lib $NNG_LIBS"
 fi
 
-echo "#include <nng/nng.h>
-int main() {
-#if NNG_MAJOR_VERSION < 1 || NNG_MAJOR_VERSION == 1 && NNG_MINOR_VERSION < 9
-    *(void *) 0 = 0;
-#endif
-}" | ${CC} ${NNG_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
+# --- NNG resolution (build bundled libnng if no system lib found) ---
+if [ "$SYSTEM_NNG" != "1" ]; then
 
-else
-  echo "NANONEXT_LIBS is set... skipping detection"
-  false
-fi
-
+echo "Existing 'libnng' >= 1.9.0 not found"
+echo "Detecting 'cmake'..."
+which cmake
 if [ $? -ne 0 ]
 then
-  echo "Existing 'libnng' >= 1.9.0 not found"
-  echo "Detecting 'cmake'..."
+  export PATH=$PATH:/Applications/CMake.app/Contents/bin
   which cmake
   if [ $? -ne 0 ]
   then
-    export PATH=$PATH:/Applications/CMake.app/Contents/bin
-    which cmake
-    if [ $? -ne 0 ]
-    then
-      echo "Required 'cmake' not found"
-      exit 1
-    fi
+    echo "Required 'cmake' not found"
+    exit 1
   fi
-  echo "Detecting 'xz'..."
-  which xz
+fi
+echo "Detecting 'xz'..."
+which xz
+if [ $? -ne 0 ]
+then
+  tar -xf src/nng-$LIB_VER.tar.xz
   if [ $? -ne 0 ]
   then
-    tar -xf src/nng-$LIB_VER.tar.xz
-    if [ $? -ne 0 ]
-    then
-      echo "No 'xz' command found"
-      exit 1
-    fi
-  else
-    xz -dc src/nng-$LIB_VER.tar.xz | tar -xf -
+    echo "No 'xz' command found"
+    exit 1
   fi
-  cd nng-$LIB_VER
-  echo "Compiling 'libnng' from source ..."
-  cmake -DCMAKE_INSTALL_PREFIX=../install -DCMAKE_INSTALL_LIBDIR=lib .
-  cmake --build . --target install
-  cd ..
-  rm -rf nng-$LIB_VER
 else
-  echo "Found 'libnng' $NNG_CFLAGS"
-  PKG_CFLAGS="$NNG_CFLAGS $PKG_CFLAGS"
-  PKG_LIBS="$NNG_LIBS $PKG_LIBS"
+  xz -dc src/nng-$LIB_VER.tar.xz | tar -xf -
+fi
+cd nng-$LIB_VER
+echo "Compiling 'libnng' from source ..."
+cmake -DCMAKE_INSTALL_PREFIX=../install -DCMAKE_INSTALL_LIBDIR=lib .
+cmake --build . --target install
+cd ..
+rm -rf nng-$LIB_VER
+
+fi
+
+# --- Compose compiler and linker flags ---
+PKG_CFLAGS="$NNG_CFLAGS $PKG_CFLAGS"
+PKG_LIBS="$NNG_LIBS $PKG_LIBS"
+
+if [ "$USE_OPENSSL" = "1" ]
+then
+  PKG_CFLAGS="$OPENSSL_CFLAGS -DNANONEXT_USE_OPENSSL $PKG_CFLAGS"
+  PKG_LIBS="$OPENSSL_LIBS $PKG_LIBS"
+elif [ "$SYSTEM_MBEDTLS" = "1" ]
+then
+  PKG_CFLAGS="$MBEDTLS_CFLAGS $PKG_CFLAGS"
+  PKG_LIBS="$MBEDTLS_LIBS $PKG_LIBS"
 fi
 
 if [ -d "install/lib" ]

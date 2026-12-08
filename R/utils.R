@@ -2,8 +2,8 @@
 
 #' NNG Library Version
 #'
-#' Returns the versions of the 'libnng' and 'libmbedtls' libraries used by the
-#' package.
+#' Returns the versions of the 'libnng' and the TLS library used by the
+#' package ('libopenssl' or 'libmbedtls', as detected at build-time).
 #'
 #' @return A character vector of length 2.
 #'
@@ -80,7 +80,10 @@ msleep <- function(time) invisible(.Call(rnng_sleep, time))
 #'
 #' Strictly not for use in statistical analysis. Non-reproducible and with
 #' unknown statistical properties. Provides an alternative source of randomness
-#' from the Mbed TLS library for purposes such as cryptographic key generation.
+#' for purposes such as cryptographic key generation.
+#'
+#' Randomness is drawn from the TLS library linked against at build-time:
+#' OpenSSL when the package is built with 'openssl', or Mbed TLS otherwise.
 #' Mbed TLS uses a block-cipher in counter mode operation, as defined in
 #' NIST SP800-90A: *Recommendation for Random Number Generation Using
 #' Deterministic Random Bit Generators*. The implementation uses AES-256 as the

@@ -261,7 +261,8 @@ For further details, please refer to the function documentation for `cv()`.
 
 ### TLS Secure Connections
 
-Secure connections are enabled through the combination of NNG and Mbed TLS libraries.
+Secure connections are enabled through the combination of NNG and its TLS
+library (OpenSSL, or Mbed TLS for builds linking the bundled libraries).
 
 Authentication of endpoints and encryption of the TCP transport layer is achieved transparently by:
 

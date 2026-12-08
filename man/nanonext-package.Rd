@@ -81,6 +81,7 @@ this is where new connections will be accepted.
 
 
 NNG: \url{https://nng.nanomsg.org/} \cr
+OpenSSL: \url{https://www.openssl.org/} \cr
 Mbed TLS: \url{https://www.trustedfirmware.org/projects/mbed-tls/}
 }
 
