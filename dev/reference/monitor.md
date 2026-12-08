@@ -49,11 +49,11 @@ dial(s1)
 cv_value(cv)
 #> [1] 1
 read_monitor(m)
-#> [1] 149739544
+#> [1] 228781158
 
 close(s)
 close(s1)
 
 read_monitor(m)
-#> [1] -149739544
+#> [1] -228781158
 ```
