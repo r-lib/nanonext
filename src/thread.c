@@ -15,12 +15,13 @@ static int nano_wait_condition = 0;
 void nano_thread_shutdown(void) {
   if (nano_wait_thr == NULL)
     return;
-  if (nano_shared_aio != NULL)
-    nng_aio_stop(nano_shared_aio);
   nng_mtx_lock(nano_wait_mtx);
+  nng_aio *aio = nano_shared_aio;
   nano_wait_condition = -1;
   nng_cv_wake(nano_wait_cv);
   nng_mtx_unlock(nano_wait_mtx);
+  if (aio != NULL)
+    nng_aio_stop(aio);
   nng_thread_destroy(nano_wait_thr);
   nng_cv_free(nano_wait_cv);
   nng_mtx_free(nano_wait_mtx);
@@ -169,7 +170,8 @@ static void rnng_wait_thread(void *args) {
 
     nng_mtx_lock(nano_wait_mtx);
     nano_shared_aio = NULL;
-    nano_wait_condition = 0;
+    if (nano_wait_condition == 1)
+      nano_wait_condition = 0;
     nng_cv_wake(nano_wait_cv);
     nng_mtx_unlock(nano_wait_mtx);
   }
