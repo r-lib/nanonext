@@ -43,9 +43,9 @@ own pseudo-random number generators.
 
 ``` r
 random()
-#> [1] "ec"
+#> [1] "7b"
 random(8L)
-#> [1] "821bd03d90db8329"
+#> [1] "3c73b436f4ed1a8a"
 random(n = 8L, convert = FALSE)
-#> [1] a8 1b b9 f8 76 5e 99 74
+#> [1] 97 84 9e 9f 64 09 24 c4
 ```
