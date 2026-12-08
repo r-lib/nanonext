@@ -150,3 +150,11 @@
       Error in `socket()`:
       ! 3 | Invalid argument
 
+# pub/sub filters messages throughout the subscription lifecycle
+
+    Code
+      unsubscribe(sub, "missing")
+    Condition
+      Error in `unsubscribe()`:
+      ! 12 | Entry not found
+

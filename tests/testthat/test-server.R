@@ -1,7 +1,3 @@
-local_server_test_close <- function(x, env = parent.frame()) {
-  force(x)
-  defer(suppressWarnings(try(close(x), silent = TRUE)), env)
-}
 test_that("HTTP handlers process requests and canonicalize request paths", {
   skip_on_cran()
   skip_if_not_installed("later")
@@ -116,11 +112,13 @@ test_that("HTTP handlers process requests and canonicalize request paths", {
     run_event_loop(1000)
   }
   expect_equal(aio$status, 200L)
+  expect_equal(aio$data, "GET")
   aio <- ncurl_aio(paste0(base_url, "/any"), method = "POST", timeout = 2000)
   while (unresolved(aio)) {
     run_event_loop(1000)
   }
   expect_equal(aio$status, 200L)
+  expect_equal(aio$data, "POST")
   aio <- ncurl_aio(paste0(base_url, "/put"), method = "PUT", timeout = 2000)
   while (unresolved(aio)) {
     run_event_loop(1000)
@@ -161,6 +159,7 @@ test_that("HTTP handlers process requests and canonicalize request paths", {
     run_event_loop(1000)
   }
   expect_equal(aio$status, 200L)
+  expect_equal(aio$data, "post data")
   aio <- ncurl_aio(
     paste0(base_url, "/patch"),
     method = "PATCH",
@@ -172,6 +171,7 @@ test_that("HTTP handlers process requests and canonicalize request paths", {
     run_event_loop(1000)
   }
   expect_equal(aio$status, 200L)
+  expect_equal(aio$data, "patched:hello")
   aio <- ncurl_aio(paste0(base_url, "/nonexistent"), timeout = 2000)
   while (unresolved(aio)) {
     run_event_loop(1000)
@@ -232,4 +232,27 @@ test_that("a single HTTP handler serves requests", {
   expect_equal(aio$status, 200L)
   expect_equal(aio$data, "single handler")
   expect_equal(srv$close(), 0L)
+})
+
+test_that("server shutdown cancels queued dynamic requests", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  called <- 0L
+  server <- http_server(
+    "http://127.0.0.1:0",
+    handler("/pending", function(req) {
+      called <<- called + 1L
+      list(status = 200L, body = "unexpected")
+    })
+  )
+  local_server_test_close(server)
+  expect_equal(server$start(), 0L)
+  aio <- ncurl_aio(paste0(server$url, "/pending"), timeout = 5000L)
+  Sys.sleep(0.5)
+  expect_equal(server$close(), 0L)
+  run_until(\() !unresolved(aio))
+  run_event_loop(100L)
+  expect_identical(called, 0L)
+  expect_identical(unresolved(aio), FALSE)
+  expect_s3_class(aio$data, "errorValue")
 })

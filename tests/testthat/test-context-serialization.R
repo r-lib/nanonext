@@ -278,3 +278,71 @@ test_that("condition variables, contexts, serialization, and pub/sub work togeth
   expect_snapshot(error = TRUE, "a" %~>% cv3)
   expect_snapshot(error = TRUE, cv3 %~>% "a")
 })
+
+test_that("serial receives recover invalid payloads and preserve edge values", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  sender <- socket("pair", listen = url)
+  local_reap(sender)
+  receiver <- socket("pair", dial = url)
+  local_reap(receiver)
+  payload <- as.raw(c(1L, 2L, 3L, 0L, 255L))
+  expect_equal(send(sender, payload, mode = "raw", block = 5000L), 0L)
+  expect_snapshot(value <- recv(receiver, mode = "serial", block = 5000L))
+  expect_identical(value, payload)
+
+  values <- list(
+    NULL,
+    raw(),
+    integer(),
+    double(),
+    character(),
+    logical(),
+    complex(),
+    list(),
+    c(NA_real_, NaN, Inf, -Inf),
+    c("", NA_character_)
+  )
+  for (value in values) {
+    expect_equal(send(sender, value, block = 5000L), 0L)
+    expect_identical(recv(receiver, block = 5000L), value)
+  }
+})
+
+test_that("RPC distinguishes execution errors, NULL, and converted results", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  req <- socket("req", listen = url)
+  local_reap(req)
+  rep <- socket("rep", dial = url)
+  local_reap(rep)
+  client <- context(req)
+  local_reap(client)
+  server <- context(rep)
+  local_reap(server)
+
+  aio <- request(client, 8, send_mode = "raw", recv_mode = "double", timeout = 5000L)
+  expect_equal(
+    reply(
+      server,
+      function(x, add) x + add,
+      recv_mode = "double",
+      send_mode = "raw",
+      timeout = 5000L,
+      add = 2
+    ),
+    0L
+  )
+  expect_identical(call_aio(aio)$data, 10)
+
+  aio <- request(client, "boom", timeout = 5000L)
+  messages <- capture.output(
+    result <- reply(server, function(x) stop("boom"), timeout = 5000L),
+    type = "message"
+  )
+  expect_equal(result, 0L)
+  expect_match(messages, "boom", fixed = TRUE)
+  expect_identical(call_aio(aio)$data, as.raw(0L))
+
+  aio <- request(client, "null", timeout = 5000L)
+  expect_equal(reply(server, function(x) NULL, timeout = 5000L), 0L)
+  expect_null(call_aio(aio)$data)
+})

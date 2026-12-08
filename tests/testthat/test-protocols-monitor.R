@@ -1,3 +1,12 @@
+wait_for_pipes <- function(socket, n) {
+  for (i in seq_len(500L)) {
+    if (stat(socket, "pipes") == n) {
+      break
+    }
+    msleep(10L)
+  }
+}
+
 test_that("survey, poly, and monitor operations preserve event ordering", {
   cv <- cv()
   surv <- nano(protocol = "surveyor", listen = "inproc://sock1", dial = "inproc://sock2")
@@ -130,4 +139,112 @@ test_that("bus, push, pull, pair, and raw socket constructors validate inputs", 
   expect_snapshot(error = TRUE, socket(protocol = "newprotocol"))
   expect_snapshot(error = TRUE, socket(dial = "test"))
   expect_snapshot(error = TRUE, socket(listen = "test"))
+})
+
+test_that("nano poly objects send through selected pipes", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  poly <- nano("poly", listen = url)
+  local_reap(poly$socket)
+  events <- cv()
+  mon <- monitor(poly$socket, events)
+  peer <- socket("poly", dial = url)
+  local_reap(peer)
+  expect_identical(until(events, 5000L), TRUE)
+  pipe <- read_monitor(mon)
+  expect_length(pipe, 1L)
+  expect_equal(poly$send("three", block = 5000L, pipe = pipe), 0L)
+  expect_identical(recv(peer, block = 5000L), "three")
+  expect_s3_class(poly_aio <- poly$send_aio("four", timeout = 5000L, pipe = pipe), "sendAio")
+  expect_equal(call_aio(poly_aio)$result, 0L)
+  expect_identical(recv(peer, block = 5000L), "four")
+})
+
+test_that("pub/sub filters messages throughout the subscription lifecycle", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  pub <- socket("pub", listen = url)
+  local_reap(pub)
+  sub <- socket("sub", dial = url)
+  local_reap(sub)
+  subscribe(sub, "topic")
+  wait_for_pipes(pub, 1L)
+  expect_equal(stat(pub, "pipes"), 1L)
+  expect_equal(send(pub, c("topic", "one"), mode = "raw", block = 5000L), 0L)
+  expect_identical(recv(sub, "character", block = 5000L), c("topic", "one"))
+  expect_equal(send(pub, c("other", "two"), mode = "raw", block = 5000L), 0L)
+  expect_equal(as.integer(recv(sub, "character", block = 50L)), 5L)
+  unsubscribe(sub, "topic")
+  expect_equal(send(pub, c("topic", "three"), mode = "raw", block = 5000L), 0L)
+  expect_equal(as.integer(recv(sub, "character", block = 50L)), 5L)
+  subscribe(sub)
+  expect_equal(send(pub, c("anything", "four"), mode = "raw", block = 5000L), 0L)
+  expect_identical(recv(sub, "character", block = 5000L), c("anything", "four"))
+  unsubscribe(sub)
+  expect_equal(send(pub, c("anything", "five"), mode = "raw", block = 5000L), 0L)
+  expect_equal(as.integer(recv(sub, "character", block = 50L)), 5L)
+  expect_snapshot(error = TRUE, unsubscribe(sub, "missing"))
+})
+
+test_that("surveyors receive respondent replies before the deadline", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  surveyor <- socket("surveyor", listen = url)
+  local_reap(surveyor)
+  respondent <- socket("respondent", dial = url)
+  local_reap(respondent)
+  survey_time(surveyor, 10000L)
+  wait_for_pipes(surveyor, 1L)
+  expect_equal(stat(surveyor, "pipes"), 1L)
+  expect_equal(send(surveyor, "question", block = 5000L), 0L)
+  expect_identical(recv(respondent, block = 5000L), "question")
+  response <- send_aio(respondent, "answer", timeout = 5000L)
+  expect_equal(call_aio(response)$result, 0L)
+  expect_identical(recv(surveyor, block = 5000L), "answer")
+  expect_equal(as.integer(recv(surveyor, block = 50L)), 5L)
+})
+
+test_that("bus and pipeline protocols deliver to their peers", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  bus1 <- socket("bus", listen = url)
+  local_reap(bus1)
+  bus2 <- socket("bus", dial = url)
+  local_reap(bus2)
+  bus3 <- socket("bus", dial = url)
+  local_reap(bus3)
+  wait_for_pipes(bus1, 2L)
+  expect_equal(stat(bus1, "pipes"), 2L)
+  expect_equal(send(bus1, "from bus1", mode = "raw", block = 5000L), 0L)
+  expect_identical(recv(bus2, "character", block = 5000L), "from bus1")
+  expect_identical(recv(bus3, "character", block = 5000L), "from bus1")
+  expect_equal(as.integer(recv(bus1, "character", block = 50L)), 5L)
+
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  push <- socket("push", listen = url)
+  local_reap(push)
+  pull <- socket("pull", dial = url)
+  local_reap(pull)
+  expect_equal(send(push, 1:3, mode = "raw", block = 5000L), 0L)
+  expect_identical(recv(pull, "integer", block = 5000L), 1:3)
+})
+
+test_that("monitors grow beyond their initial buffer and drain events", {
+  url <- sprintf("inproc://%s", basename(tempfile()))
+  host <- socket("poly", listen = url)
+  local_reap(host)
+  events <- cv()
+  mon <- monitor(host, events)
+  peers <- vector("list", 10L)
+  for (i in seq_along(peers)) {
+    peers[[i]] <- socket("poly", dial = url)
+    local_reap(peers[[i]])
+    expect_identical(until(events, 5000L), TRUE)
+  }
+  added <- read_monitor(mon)
+  expect_length(added, 10L)
+  expect_identical(all(added > 0L), TRUE)
+  expect_null(read_monitor(mon))
+  for (peer in peers) {
+    expect_equal(close(peer), 0L)
+    expect_identical(until(events, 5000L), TRUE)
+  }
+  expect_identical(read_monitor(mon), -added)
+  expect_null(read_monitor(mon))
 })

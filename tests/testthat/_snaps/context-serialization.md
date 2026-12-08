@@ -246,3 +246,11 @@
       Error in `cv3 %~>% "a"`:
       ! `cv2` is not a valid Condition Variable
 
+# serial receives recover invalid payloads and preserve edge values
+
+    Code
+      value <- recv(receiver, mode = "serial", block = 5000L)
+    Condition
+      Warning:
+      received data could not be unserialized
+
