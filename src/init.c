@@ -88,21 +88,6 @@ static void PreserveObjects(void) {
   Rf_classgets(nano_unresolved, Rf_mkString("unresolvedValue"));
 }
 
-// # nocov start
-static void ReleaseObjects(void) {
-  R_ReleaseObject(nano_unresolved);
-  R_ReleaseObject(nano_success);
-  R_ReleaseObject(nano_sendAio);
-  R_ReleaseObject(nano_reqAio);
-  R_ReleaseObject(nano_recvAio);
-  R_ReleaseObject(nano_precious);
-  R_ReleaseObject(nano_error);
-  R_ReleaseObject(nano_aioNFuncs);
-  R_ReleaseObject(nano_aioFuncRes);
-  R_ReleaseObject(nano_aioFuncMsg);
-}
-// # nocov end
-
 static const R_CallMethodDef callMethods[] = {
   {"rnng_advance_rng_state", (DL_FUNC) &rnng_advance_rng_state, 0},
   {"rnng_aio_call", (DL_FUNC) &rnng_aio_call, 1},
@@ -211,11 +196,3 @@ void attribute_visible R_init_nanonext(DllInfo* dll) {
   R_useDynamicSymbols(dll, FALSE);
   R_forceSymbols(dll, TRUE);
 }
-
-// # nocov start
-void attribute_visible R_unload_nanonext(DllInfo *info) {
-  nano_thread_shutdown();
-  nano_list_do(SHUTDOWN, NULL);
-  ReleaseObjects();
-}
-// # nocov end
