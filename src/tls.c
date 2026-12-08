@@ -22,6 +22,169 @@ static SEXP nano_hash_char(unsigned char *buf, const size_t sz) {
 
 }
 
+#ifdef NANONEXT_USE_OPENSSL
+
+// OpenSSL Random Data Generator ----------------------------------------------
+
+SEXP rnng_random(SEXP n, SEXP convert) {
+
+  int sz;
+  switch (TYPEOF(n)) {
+  case INTSXP:
+  case LGLSXP:
+    sz = NANO_INTEGER(n);
+    if (sz >= 0 && sz <= 1024) break;
+  case REALSXP:
+    sz = Rf_asInteger(n);
+    if (sz >= 0 && sz <= 1024) break;
+  default:
+    Rf_error("`n` must be an integer value between 0 and 1024");
+  }
+
+  SEXP out;
+  unsigned char buf[sz];
+  if (sz > 0 && RAND_bytes(buf, sz) != 1)
+    Rf_error("error generating random bytes");
+
+  if (NANO_INTEGER(convert)) {
+    out = nano_hash_char(buf, sz);
+  } else {
+    out = Rf_allocVector(RAWSXP, sz);
+    if (sz)
+      memcpy(NANO_DATAPTR(out), buf, sz);
+  }
+
+  return out;
+
+}
+
+// nanonext - Key Generation and Certificates ----------------------------------
+
+SEXP rnng_write_cert(SEXP cn, SEXP valid) {
+
+  const char *common = CHAR(STRING_ELT(cn, 0));
+  const char *not_after = CHAR(STRING_ELT(valid, 0)); /* validity period not after */
+  const char *serialvalue = "1";          /* serial number string (decimal)     */
+  const char *not_before = "20010101000000";  /* validity period not before   */
+  const int version = 2;                /* CRT version                        */
+
+  int error = 1;
+  EVP_PKEY *pkey = NULL;
+  EVP_PKEY_CTX *kctx = NULL;
+  BIGNUM *bn = NULL;
+  ASN1_INTEGER *ai = NULL;
+  X509 *crt = NULL;
+  X509_NAME *nm = NULL;
+  X509V3_CTX v3ctx;
+  BIO *kbio = NULL;
+  BIO *cbio = NULL;
+  char key_buf[16000] = {0};
+  unsigned char output_buf[4096] = {0};
+
+  size_t clen = strlen(common) + 20;
+  char issuer_name[clen];          /* subject and issuer name for certificate */
+  snprintf(issuer_name, clen, "CN=%s,O=Nanonext,C=JP", common);
+
+  char not_before_t[32], not_after_t[32];   /* OpenSSL requires a zone suffix  */
+  snprintf(not_before_t, sizeof not_before_t, "%sZ", not_before);
+  snprintf(not_after_t, sizeof not_after_t, "%sZ", not_after);
+
+  // Generate RSA-4096 key pair (public exponent defaults to 65537)
+  if ((kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL)) == NULL ||
+      EVP_PKEY_keygen_init(kctx) <= 0 ||
+      EVP_PKEY_CTX_set_rsa_keygen_bits(kctx, 4096) <= 0 ||
+      EVP_PKEY_keygen(kctx, &pkey) <= 0)
+    goto cleanup;
+
+  // Write private key in PEM format
+  if ((kbio = BIO_new(BIO_s_mem())) == NULL ||
+      PEM_write_bio_PrivateKey(kbio, pkey, NULL, NULL, 0, NULL, NULL) != 1)
+    goto cleanup;
+  BIO_read(kbio, key_buf, sizeof(key_buf));
+
+  // Build a self-signed CA certificate
+  if ((crt = X509_new()) == NULL || X509_set_version(crt, version) != 1)
+    goto cleanup;
+
+  // Serial number (decimal string)
+  if ((bn = BN_new()) == NULL || BN_dec2bn(&bn, serialvalue) == 0)
+    goto cleanup;
+  if ((ai = ASN1_INTEGER_new()) == NULL || BN_to_ASN1_INTEGER(bn, ai) == NULL)
+    goto cleanup;
+  if (X509_set_serialNumber(crt, ai) != 1)
+    goto cleanup;
+  BN_free(bn);
+  bn = NULL;
+  ASN1_INTEGER_free(ai);
+  ai = NULL;
+
+  // Validity periods (UTC)
+  if (!ASN1_TIME_set_string_X509(X509_getm_notBefore(crt), not_before_t) ||
+      !ASN1_TIME_set_string_X509(X509_getm_notAfter(crt), not_after_t))
+    goto cleanup;
+
+  // Subject and issuer names
+  nm = X509_get_subject_name(crt);
+  if (X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_ASC, (const unsigned char *) common, -1, -1, 0) != 1 ||
+      X509_NAME_add_entry_by_txt(nm, "O", MBSTRING_ASC, (const unsigned char *) "Nanonext", -1, -1, 0) != 1 ||
+      X509_NAME_add_entry_by_txt(nm, "C", MBSTRING_ASC, (const unsigned char *) "JP", -1, -1, 0) != 1)
+    goto cleanup;
+  if (X509_set_issuer_name(crt, nm) != 1 || X509_set_pubkey(crt, pkey) != 1)
+    goto cleanup;
+
+  // Extensions: basic constraints, subject key identifier, authority key identifier
+  X509V3_set_ctx_nodb(&v3ctx);
+  X509V3_set_ctx(&v3ctx, crt, crt, NULL, NULL, 0);
+  if (!X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints, "critical,CA:TRUE,pathlen:0") ||
+      !X509V3_EXT_conf_nid(NULL, &v3ctx, NID_subject_key_identifier, "hash") ||
+      !X509V3_EXT_conf_nid(NULL, &v3ctx, NID_authority_key_identifier, "keyid,issuer"))
+    goto cleanup;
+
+  // Sign with SHA-256
+  if (X509_sign(crt, pkey, EVP_sha256()) == 0)
+    goto cleanup;
+
+  // Write certificate in PEM format
+  if ((cbio = BIO_new(BIO_s_mem())) == NULL || PEM_write_bio_X509(cbio, crt) != 1)
+    goto cleanup;
+  BIO_read(cbio, output_buf, sizeof(output_buf));
+
+  SEXP vec, kcstr, cstr;
+  const char *names[] = {"server", "client", ""};
+  PROTECT(vec = Rf_mkNamed(VECSXP, names));
+  kcstr = Rf_allocVector(STRSXP, 2);
+  SET_VECTOR_ELT(vec, 0, kcstr);
+  SET_STRING_ELT(kcstr, 0, Rf_mkChar((char *) output_buf));
+  SET_STRING_ELT(kcstr, 1, Rf_mkChar(key_buf));
+  cstr = Rf_allocVector(STRSXP, 2);
+  SET_VECTOR_ELT(vec, 1, cstr);
+  SET_STRING_ELT(cstr, 0, Rf_mkChar((char *) output_buf));
+  SET_STRING_ELT(cstr, 1, R_BlankString);
+
+  error = 0;
+
+  cleanup:
+  X509_free(crt);
+  EVP_PKEY_free(pkey);
+  EVP_PKEY_CTX_free(kctx);
+  BIO_free(kbio);
+  BIO_free(cbio);
+  BN_free(bn);
+  ASN1_INTEGER_free(ai);
+
+  if (error) {
+    char buf[128] = {0};
+    ERR_error_string_n(ERR_peek_last_error(), buf, sizeof(buf));
+    Rf_error("error generating certificate - %s", buf);
+  }
+
+  UNPROTECT(1);
+  return vec;
+
+}
+
+#else
+
 #if MBEDTLS_VERSION_MAJOR == 3 && MBEDTLS_VERSION_MINOR >= 4 || MBEDTLS_VERSION_MAJOR >= 4
 static int parse_serial_decimal_format(unsigned char *obuf, size_t obufmax,
                                        const char *ibuf, size_t *len) {
@@ -240,6 +403,8 @@ SEXP rnng_write_cert(SEXP cn, SEXP valid) {
 
 }
 
+#endif
+
 // TLS Config ------------------------------------------------------------------
 
 SEXP rnng_tls_config(SEXP client, SEXP server, SEXP pass, SEXP auth) {
@@ -318,6 +483,22 @@ SEXP rnng_tls_config(SEXP client, SEXP server, SEXP pass, SEXP auth) {
 
 // utils -----------------------------------------------------------------------
 
+#ifdef NANONEXT_USE_OPENSSL
+
+SEXP rnng_version(void) {
+
+  SEXP version;
+  PROTECT(version = Rf_allocVector(STRSXP, 2));
+  SET_STRING_ELT(version, 0, Rf_mkChar(nng_version()));
+  SET_STRING_ELT(version, 1, Rf_mkChar(OpenSSL_version(OPENSSL_VERSION)));
+  UNPROTECT(1);
+
+  return version;
+
+}
+
+#else
+
 SEXP rnng_version(void) {
 
   char mbed_version_string[18];
@@ -331,3 +512,5 @@ SEXP rnng_version(void) {
   return version;
 
 }
+
+#endif

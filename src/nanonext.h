@@ -51,6 +51,16 @@ typedef struct nano_handle_s {
 #endif
 
 #ifdef NANONEXT_TLS
+#ifdef NANONEXT_USE_OPENSSL
+#include <openssl/bn.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rand.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#else
 #include <mbedtls/version.h>
 #if MBEDTLS_VERSION_MAJOR < 3
 #include <mbedtls/config.h>
@@ -64,6 +74,7 @@ typedef struct nano_handle_s {
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/md.h>
 #include <mbedtls/error.h>
+#endif
 #include <errno.h>
 #endif
 
