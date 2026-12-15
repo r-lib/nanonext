@@ -133,10 +133,15 @@ static void haio_complete(void *arg) {
 
   nano_aio *haio = (nano_aio *) arg;
   const int res = nng_aio_result(haio->aio);
-  haio->result = res - !res;
 
-  if (haio->cb != NULL)
-    later2(haio_invoke_cb, haio->cb);
+  void *cb;
+  nng_mtx_lock(nano_aio_mtx);
+  haio->result = res - !res;
+  cb = haio->cb;
+  nng_mtx_unlock(nano_aio_mtx);
+
+  if (cb != NULL)
+    later2(haio_invoke_cb, cb);
 
 }
 

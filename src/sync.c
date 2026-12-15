@@ -124,8 +124,10 @@ static void request_complete(void *arg) {
     nng_cv_wake(cv);
     nng_mtx_unlock(mtx);
   } else {
+    nng_mtx_lock(nano_aio_mtx);
     raio->result = res;
     cb = saio->cb;
+    nng_mtx_unlock(nano_aio_mtx);
   }
 
   if (cb != NULL)
@@ -573,57 +575,40 @@ SEXP rnng_set_promise_context(SEXP x, SEXP ctx) {
   if (eln2 == NULL)
     nano_load_later();
 
-  SEXP node;
-  int done;
-  nano_cv *ncv = (nano_cv *) raio->next;
+  nng_mtx *mtx = nano_aio_mtx;
+  void **cb = &raio->cb;
+  void (*invoke)(void *) = raio_invoke_cb;
+
   switch (raio->type) {
   case REQAIO:
-  case REQAIOS: {
-    NANO_SET_ENCLOS(x, ctx);
-    nano_saio *saio = (nano_saio *) raio->cb;
-    node = nano_PreserveObject(x);
-    if (ncv != NULL) {
-      nng_mtx_lock(ncv->mtx);
-      saio->cb = node;
-      done = raio->result != 0;
-      nng_mtx_unlock(ncv->mtx);
-    } else {
-      saio->cb = node;
-      done = raio->result != 0;
-    }
-    if (done)
-      later2(raio_invoke_cb, node);
+  case REQAIOS:
+    cb = &((nano_saio *) raio->cb)->cb;
+    if (raio->next != NULL)
+      mtx = ((nano_cv *) raio->next)->mtx;
     break;
-  }
   case RECVAIO:
   case RECVAIOS:
   case IOV_RECVAIO:
   case IOV_RECVAIOS:
-    NANO_SET_ENCLOS(x, ctx);
-    node = nano_PreserveObject(x);
-    if (ncv != NULL) {
-      nng_mtx_lock(ncv->mtx);
-      raio->cb = node;
-      done = raio->result != 0;
-      nng_mtx_unlock(ncv->mtx);
-    } else {
-      raio->cb = node;
-      done = raio->result != 0;
-    }
-    if (done)
-      later2(raio_invoke_cb, node);
+    if (raio->next != NULL)
+      mtx = ((nano_cv *) raio->next)->mtx;
     break;
   case HTTP_AIO:
-    NANO_SET_ENCLOS(x, ctx);
-    node = nano_PreserveObject(x);
-    raio->cb = node;
-    if (raio->result != 0)
-      later2(haio_invoke_cb, node);
+    invoke = haio_invoke_cb;
     break;
   case SENDAIO:
   case IOV_SENDAIO:
-    break;
+    return R_NilValue;
   }
+
+  NANO_SET_ENCLOS(x, ctx);
+  SEXP node = nano_PreserveObject(x);
+  nng_mtx_lock(mtx);
+  *cb = node;
+  const int done = raio->result != 0;
+  nng_mtx_unlock(mtx);
+  if (done)
+    later2(invoke, node);
 
   return R_NilValue;
 

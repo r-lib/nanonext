@@ -19,47 +19,48 @@ static SEXP mk_error_aio(const int xc, SEXP env) {
 
 // aio completion callbacks ----------------------------------------------------
 
+nng_mtx *nano_aio_mtx = NULL;
+
 void nano_list_do(nano_list_op listop, nano_aio *saio) {
 
   static nano_aio *free_list = NULL;
-  static nng_mtx *free_mtx = NULL;
 
   switch (listop) {
   case INIT:
-    if (free_mtx == NULL && nng_mtx_alloc(&free_mtx))
+    if (nano_aio_mtx == NULL && nng_mtx_alloc(&nano_aio_mtx))
       Rf_error("NNG library init failure");
     break;
   case FINALIZE:
-    nng_mtx_lock(free_mtx);
+    nng_mtx_lock(nano_aio_mtx);
     nano_list_do(FREE, NULL);
     if (saio->mode == 0x1) {
-      nng_mtx_unlock(free_mtx);
+      nng_mtx_unlock(nano_aio_mtx);
       nng_aio_free(saio->aio);
       if (saio->data != NULL)
         free(saio->data);
       free(saio);
     } else {
       saio->mode = 0x1;
-      nng_mtx_unlock(free_mtx);
+      nng_mtx_unlock(nano_aio_mtx);
     }
     break;
   case COMPLETE:
-    nng_mtx_lock(free_mtx);
+    nng_mtx_lock(nano_aio_mtx);
     if (saio->mode == 0x1) {
       saio->next = free_list;
       free_list = saio;
     } else {
       saio->mode = 0x1;
     }
-    nng_mtx_unlock(free_mtx);
+    nng_mtx_unlock(nano_aio_mtx);
     break;
   case SHUTDOWN:
-    if (free_mtx == NULL) break;
-    nng_mtx_lock(free_mtx);
+    if (nano_aio_mtx == NULL) break;
+    nng_mtx_lock(nano_aio_mtx);
     nano_list_do(FREE, NULL);
-    nng_mtx_unlock(free_mtx);
-    nng_mtx_free(free_mtx);
-    free_mtx = NULL;
+    nng_mtx_unlock(nano_aio_mtx);
+    nng_mtx_free(nano_aio_mtx);
+    nano_aio_mtx = NULL;
     break;
   case FREE: // must be entered under lock
     while (free_list != NULL) {
@@ -121,8 +122,10 @@ static void raio_complete(void *arg) {
     nng_cv_wake(cv);
     nng_mtx_unlock(mtx);
   } else {
+    nng_mtx_lock(nano_aio_mtx);
     raio->result = res;
     cb = raio->cb;
+    nng_mtx_unlock(nano_aio_mtx);
   }
 
   if (cb != NULL)
@@ -141,10 +144,14 @@ static void raio_complete_interrupt(void *arg) {
     res = - (int) p.id;
   }
 
+  void *cb;
+  nng_mtx_lock(nano_aio_mtx);
   raio->result = res;
+  cb = raio->cb;
+  nng_mtx_unlock(nano_aio_mtx);
 
-  if (raio->cb != NULL)
-    later2(raio_invoke_cb, raio->cb);
+  if (cb != NULL)
+    later2(raio_invoke_cb, cb);
 
   if (res <= 0) {
 #ifdef _WIN32
@@ -175,8 +182,10 @@ static void iraio_complete(void *arg) {
     nng_cv_wake(cv);
     nng_mtx_unlock(mtx);
   } else {
+    nng_mtx_lock(nano_aio_mtx);
     iaio->result = res - !res;
     cb = iaio->cb;
+    nng_mtx_unlock(nano_aio_mtx);
   }
 
   if (cb != NULL)
