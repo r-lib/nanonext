@@ -9,6 +9,10 @@
 - [`reply()`](https://nanonext.r-lib.org/dev/reference/reply.md) now
   reliably sends the documented NUL byte when execution fails, rather
   than an uninitialized raw byte.
+- Fixes promises occasionally never resolving when an Aio completes
+  while its promise is being created (thanks
+  [@ColinFay](https://github.com/ColinFay),
+  [\#376](https://github.com/r-lib/nanonext/issues/376)).
 
 ## nanonext 1.10.4
 

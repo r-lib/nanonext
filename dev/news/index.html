@@ -53,6 +53,7 @@
 <ul><li>Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.</li>
 <li>
 <code><a href="../reference/reply.html">reply()</a></code> now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.</li>
+<li>Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks <a href="https://github.com/ColinFay" class="external-link">@ColinFay</a>, <a href="https://github.com/r-lib/nanonext/issues/376" class="external-link">#376</a>).</li>
 </ul></div>
 </div>
     <div class="section level2">
