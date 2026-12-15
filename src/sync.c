@@ -124,8 +124,10 @@ static void request_complete(void *arg) {
     nng_cv_wake(cv);
     nng_mtx_unlock(mtx);
   } else {
+    nng_mtx_lock(nano_aio_mtx);
     raio->result = res;
     cb = saio->cb;
+    nng_mtx_unlock(nano_aio_mtx);
   }
 
   if (cb != NULL)
@@ -588,8 +590,10 @@ SEXP rnng_set_promise_context(SEXP x, SEXP ctx) {
       done = raio->result != 0;
       nng_mtx_unlock(ncv->mtx);
     } else {
+      nng_mtx_lock(nano_aio_mtx);
       saio->cb = node;
       done = raio->result != 0;
+      nng_mtx_unlock(nano_aio_mtx);
     }
     if (done)
       later2(raio_invoke_cb, node);
@@ -607,8 +611,10 @@ SEXP rnng_set_promise_context(SEXP x, SEXP ctx) {
       done = raio->result != 0;
       nng_mtx_unlock(ncv->mtx);
     } else {
+      nng_mtx_lock(nano_aio_mtx);
       raio->cb = node;
       done = raio->result != 0;
+      nng_mtx_unlock(nano_aio_mtx);
     }
     if (done)
       later2(raio_invoke_cb, node);
@@ -616,8 +622,11 @@ SEXP rnng_set_promise_context(SEXP x, SEXP ctx) {
   case HTTP_AIO:
     NANO_SET_ENCLOS(x, ctx);
     node = nano_PreserveObject(x);
+    nng_mtx_lock(nano_aio_mtx);
     raio->cb = node;
-    if (raio->result != 0)
+    done = raio->result != 0;
+    nng_mtx_unlock(nano_aio_mtx);
+    if (done)
       later2(haio_invoke_cb, node);
     break;
   case SENDAIO:
