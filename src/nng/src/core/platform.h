@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -16,13 +16,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-extern void nni_plat_abort(void);
+#include "defs.h"
 
-extern void nni_plat_println(const char *);
+extern void nni_plat_abort(void);
 
 extern void nni_plat_printf(const char *, ...);
 
-extern const char *nni_plat_strerror(int);
+extern char *nni_plat_strerror(int);
 
 extern void *nni_alloc(size_t);
 
@@ -30,11 +30,9 @@ extern void *nni_zalloc(size_t);
 
 extern void nni_free(void *, size_t);
 
-typedef struct nni_plat_mtx    nni_plat_mtx;
-typedef struct nni_plat_rwlock nni_plat_rwlock;
-typedef struct nni_plat_cv     nni_plat_cv;
-typedef struct nni_plat_thr    nni_plat_thr;
-typedef struct nni_rwlock      nni_rwlock;
+typedef struct nni_plat_mtx nni_plat_mtx;
+typedef struct nni_plat_cv  nni_plat_cv;
+typedef struct nni_plat_thr nni_plat_thr;
 
 extern void nni_plat_mtx_init(nni_plat_mtx *);
 
@@ -43,12 +41,6 @@ extern void nni_plat_mtx_fini(nni_plat_mtx *);
 extern void nni_plat_mtx_lock(nni_plat_mtx *);
 
 extern void nni_plat_mtx_unlock(nni_plat_mtx *);
-
-extern void nni_rwlock_init(nni_rwlock *);
-extern void nni_rwlock_fini(nni_rwlock *);
-extern void nni_rwlock_rdlock(nni_rwlock *);
-extern void nni_rwlock_wrlock(nni_rwlock *);
-extern void nni_rwlock_unlock(nni_rwlock *);
 
 extern void nni_plat_cv_init(nni_plat_cv *, nni_plat_mtx *);
 
@@ -90,8 +82,6 @@ extern void     nni_atomic_sub64(nni_atomic_u64 *, uint64_t);
 extern uint64_t nni_atomic_get64(nni_atomic_u64 *);
 extern void     nni_atomic_set64(nni_atomic_u64 *, uint64_t);
 extern uint64_t nni_atomic_swap64(nni_atomic_u64 *, uint64_t);
-extern uint64_t nni_atomic_dec64_nv(nni_atomic_u64 *);
-extern void     nni_atomic_inc64(nni_atomic_u64 *);
 
 extern bool nni_atomic_cas64(nni_atomic_u64 *, uint64_t, uint64_t);
 
@@ -103,6 +93,10 @@ extern void nni_atomic_sub(nni_atomic_int *, int);
 extern int  nni_atomic_get(nni_atomic_int *);
 extern void nni_atomic_set(nni_atomic_int *, int);
 extern int  nni_atomic_swap(nni_atomic_int *, int);
+
+extern int nni_atomic_or(nni_atomic_int *, int);
+extern int nni_atomic_and(nni_atomic_int *, int);
+
 extern int  nni_atomic_dec_nv(nni_atomic_int *);
 extern void nni_atomic_dec(nni_atomic_int *);
 extern void nni_atomic_inc(nni_atomic_int *);
@@ -121,7 +115,7 @@ extern void nni_msleep(nni_duration);
 
 uint32_t nni_random(void);
 
-extern int nni_plat_init(int (*)(void));
+extern int nni_plat_init(nng_init_params *);
 
 extern void nni_plat_fini(void);
 
@@ -136,6 +130,8 @@ extern int nni_tcp_dialer_init(nni_tcp_dialer **);
 extern void nni_tcp_dialer_fini(nni_tcp_dialer *);
 
 extern void nni_tcp_dialer_close(nni_tcp_dialer *);
+extern void nni_tcp_dialer_stop(nni_tcp_dialer *);
+extern int  nni_tcp_dialer_bind(nni_tcp_dialer *, const nng_sockaddr *);
 
 extern void nni_tcp_dial(nni_tcp_dialer *, const nng_sockaddr *, nni_aio *);
 
@@ -145,39 +141,38 @@ extern int nni_tcp_dialer_set(
 extern int nni_tcp_dialer_get(
     nni_tcp_dialer *, const char *, void *, size_t *, nni_type);
 
-extern int nni_tcp_listener_init(nni_tcp_listener **);
+typedef struct nni_resolv_item {
+	int           ri_family;
+	bool          ri_passive;
+	const char   *ri_host;
+	uint16_t      ri_port;
+	nng_sockaddr *ri_sa;
 
-extern void nni_tcp_listener_fini(nni_tcp_listener *);
+} nni_resolv_item;
 
-extern void nni_tcp_listener_close(nni_tcp_listener *);
-
-extern int nni_tcp_listener_listen(nni_tcp_listener *, const nni_sockaddr *);
-
-extern void nni_tcp_listener_accept(nni_tcp_listener *, nni_aio *);
-
-extern int nni_tcp_listener_set(
-    nni_tcp_listener *, const char *, const void *, size_t, nni_type);
-
-extern int nni_tcp_listener_get(
-    nni_tcp_listener *, const char *, void *, size_t *, nni_type);
-
-extern void nni_resolv_ip(
-    const char *, const char *, int, bool, nng_sockaddr *sa, nni_aio *);
+extern void nni_resolv(nni_resolv_item *, nni_aio *);
 
 extern int nni_parse_ip(const char *, nng_sockaddr *);
 
 extern int nni_parse_ip_port(const char *, nng_sockaddr *);
 
+extern int nni_get_port_by_name(const char *, uint32_t *);
+
 typedef struct nni_ipc_conn     nni_ipc_conn;
 typedef struct nni_ipc_dialer   nni_ipc_dialer;
 typedef struct nni_ipc_listener nni_ipc_listener;
 
-extern int nni_ipc_dialer_alloc(nng_stream_dialer **, const nng_url *);
-extern int nni_ipc_listener_alloc(nng_stream_listener **, const nng_url *);
+extern nng_err nni_ipc_dialer_alloc(nng_stream_dialer **, const nng_url *);
+extern nng_err nni_ipc_listener_alloc(nng_stream_listener **, const nng_url *);
+extern nng_err nni_unix_dialer_alloc(nng_stream_dialer **, const nng_url *);
+extern nng_err nni_unix_listener_alloc(
+    nng_stream_listener **, const nng_url *);
 
 typedef struct nni_plat_udp nni_plat_udp;
 
-extern int nni_plat_udp_open(nni_plat_udp **, nni_sockaddr *);
+extern int nni_plat_udp_open(nni_plat_udp **, const nni_sockaddr *);
+
+extern void nni_plat_udp_stop(nni_plat_udp *);
 
 extern void nni_plat_udp_close(nni_plat_udp *);
 
@@ -198,7 +193,7 @@ extern void nni_plat_pipe_close(int, int);
 
 extern int nni_plat_udp_sockname(nni_plat_udp *, nni_sockaddr *);
 
-extern int nni_socket_pair(int[2]);
+extern nng_err nni_socket_pair(int[2]);
 
 extern int nni_plat_file_put(const char *, const void *, size_t);
 
@@ -231,12 +226,6 @@ typedef int (*nni_plat_file_walker)(const char *, void *);
 
 extern int nni_plat_file_walk(const char *, nni_plat_file_walker, void *, int);
 
-typedef struct nni_plat_flock nni_plat_flock;
-
-extern int nni_plat_file_lock(const char *path, nni_plat_flock *);
-
-extern void nni_plat_file_unlock(nni_plat_flock *);
-
 extern int nni_plat_dir_open(void **, const char *);
 
 extern int nni_plat_dir_next(void *, const char **);
@@ -254,9 +243,9 @@ extern char *nni_plat_join_dir(const char *, const char *);
 extern const char *nni_plat_file_basename(const char *);
 
 #if defined(NNG_PLATFORM_POSIX)
-#include "platform/posix/posix_impl.h"
+#include "../platform/posix/posix_impl.h"
 #elif defined(NNG_PLATFORM_WINDOWS)
-#include "platform/windows/win_impl.h"
+#include "../platform/windows/win_impl.h"
 #else
 #error "unknown platform"
 #endif

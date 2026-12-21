@@ -1,5 +1,5 @@
 //
-// Copyright 2021 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 //
 // This software is supplied under the terms of the MIT License, a
 // copy of which should be located in the distribution where this
@@ -10,14 +10,15 @@
 #ifndef CORE_POLLABLE_H
 #define CORE_POLLABLE_H
 
-#include "core/defs.h"
-#include "core/list.h"
+#include "defs.h"
+#include "list.h"
+#include "platform.h"
 
 typedef struct nni_pollable nni_pollable;
 
-extern void nni_pollable_raise(nni_pollable *);
-extern void nni_pollable_clear(nni_pollable *);
-extern int  nni_pollable_getfd(nni_pollable *, int *);
+extern void    nni_pollable_raise(nni_pollable *);
+extern void    nni_pollable_clear(nni_pollable *);
+extern nng_err nni_pollable_getfd(nni_pollable *, int *);
 
 struct nni_pollable {
 	nni_atomic_u64  p_fds;

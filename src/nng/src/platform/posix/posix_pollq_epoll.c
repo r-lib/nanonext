@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Liam Staskawicz <liam@stask.net>
 //
@@ -23,8 +23,6 @@
 #include "core/nng_impl.h"
 #include "platform/posix/posix_pollq.h"
 
-typedef struct nni_posix_pollq nni_posix_pollq;
-
 #ifndef EFD_CLOEXEC
 #define EFD_CLOEXEC 0
 #endif
@@ -34,101 +32,68 @@ typedef struct nni_posix_pollq nni_posix_pollq;
 
 #define NNI_MAX_EPOLL_EVENTS 64
 
-#define NNI_EPOLL_FLAGS ((unsigned) EPOLLONESHOT | (unsigned) EPOLLERR)
-
-struct nni_posix_pollq {
+typedef struct nni_posix_pollq {
 	nni_mtx  mtx;
+	nni_cv   cv;
 	int      epfd;
 	int      evfd;
 	bool     close;
+	bool     init;
 	nni_thr  thr;
 	nni_list reapq;
-};
+} nni_posix_pollq;
 
-struct nni_posix_pfd {
-	nni_list_node    node;
-	nni_posix_pollq *pq;
-	int              fd;
-	nni_posix_pfd_cb cb;
-	void *           arg;
-	bool             closed;
-	bool             closing;
-	bool             reap;
-	unsigned         events;
-	nni_mtx          mtx;
-	nni_cv           cv;
-};
+static nni_posix_pollq *nni_epoll_pqs;
+static int              nni_epoll_npq;
 
-static nni_posix_pollq nni_posix_global_pollq;
-
-int
-nni_posix_pfd_init(nni_posix_pfd **pfdp, int fd)
+void
+nni_posix_pfd_init(nni_posix_pfd *pfd, int fd, nni_posix_pfd_cb cb, void *arg)
 {
-	nni_posix_pfd *    pfd;
-	nni_posix_pollq *  pq;
-	struct epoll_event ev;
-	int                rv;
+	nni_posix_pollq *pq;
 
-	pq = &nni_posix_global_pollq;
+	pq = &nni_epoll_pqs[fd % nni_epoll_npq];
 
 	(void) fcntl(fd, F_SETFD, FD_CLOEXEC);
 	(void) fcntl(fd, F_SETFL, O_NONBLOCK);
 
-	if ((pfd = NNI_ALLOC_STRUCT(pfd)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_mtx_init(&pfd->mtx);
-	nni_cv_init(&pfd->cv, &pq->mtx);
+	nni_atomic_init(&pfd->events);
+	nni_atomic_flag_reset(&pfd->stopped);
+	nni_atomic_flag_reset(&pfd->closing);
 
-	pfd->pq      = pq;
-	pfd->fd      = fd;
-	pfd->cb      = NULL;
-	pfd->arg     = NULL;
-	pfd->events  = 0;
-	pfd->closing = false;
-	pfd->closed  = false;
+	pfd->pq    = pq;
+	pfd->fd    = fd;
+	pfd->cb    = cb;
+	pfd->arg   = arg;
+	pfd->added = false;
 
 	NNI_LIST_NODE_INIT(&pfd->node);
-
-	memset(&ev, 0, sizeof(ev));
-	ev.events   = 0;
-	ev.data.ptr = pfd;
-
-	if (epoll_ctl(pq->epfd, EPOLL_CTL_ADD, fd, &ev) != 0) {
-		rv = nni_plat_errno(errno);
-		nni_cv_fini(&pfd->cv);
-		nni_mtx_fini(&pfd->mtx);
-		NNI_FREE_STRUCT(pfd);
-		return (rv);
-	}
-
-	*pfdp = pfd;
-	return (0);
 }
 
 int
 nni_posix_pfd_arm(nni_posix_pfd *pfd, unsigned events)
 {
 	nni_posix_pollq *pq = pfd->pq;
+	int              rv;
 
-	nni_mtx_lock(&pfd->mtx);
-	if (!pfd->closing) {
-		struct epoll_event ev;
-		pfd->events |= events;
-		events = pfd->events;
+	struct epoll_event ev;
+	events |= nni_atomic_or(&pfd->events, (int) events);
 
-		memset(&ev, 0, sizeof(ev));
-		ev.events   = events | NNI_EPOLL_FLAGS;
-		ev.data.ptr = pfd;
+	memset(&ev, 0, sizeof(ev));
+	ev.events   = events | EPOLLONESHOT;
+	ev.data.ptr = pfd;
 
-		if (epoll_ctl(pq->epfd, EPOLL_CTL_MOD, pfd->fd, &ev) != 0) {
-			int rv = nni_plat_errno(errno);
-			nni_mtx_unlock(&pfd->mtx);
-			return (rv);
+	if (!pfd->added) {
+		rv = epoll_ctl(pq->epfd, EPOLL_CTL_ADD, pfd->fd, &ev);
+		if (rv == 0) {
+			pfd->added = true;
 		}
+	} else {
+		rv = epoll_ctl(pq->epfd, EPOLL_CTL_MOD, pfd->fd, &ev);
 	}
-	nni_mtx_unlock(&pfd->mtx);
-	return (0);
+	if (rv != 0) {
+		rv = nni_plat_errno(errno);
+	}
+	return (rv);
 }
 
 int
@@ -138,76 +103,80 @@ nni_posix_pfd_fd(nni_posix_pfd *pfd)
 }
 
 void
-nni_posix_pfd_set_cb(nni_posix_pfd *pfd, nni_posix_pfd_cb cb, void *arg)
+nni_posix_pfd_close(nni_posix_pfd *pfd)
 {
-	nni_mtx_lock(&pfd->mtx);
-	pfd->cb  = cb;
-	pfd->arg = arg;
-	nni_mtx_unlock(&pfd->mtx);
+	nni_posix_pollq *pq = pfd->pq;
+	if (pq == NULL) {
+		return;
+	}
+	if (nni_atomic_flag_test_and_set(&pfd->closing)) {
+		return;
+	}
+
+	struct epoll_event ev;
+
+	(void) shutdown(pfd->fd, SHUT_RDWR);
+	(void) epoll_ctl(pq->epfd, EPOLL_CTL_DEL, pfd->fd, &ev);
 }
 
 void
-nni_posix_pfd_close(nni_posix_pfd *pfd)
+nni_posix_pfd_stop(nni_posix_pfd *pfd)
 {
-	nni_mtx_lock(&pfd->mtx);
-	if (!pfd->closing) {
-		nni_posix_pollq *  pq = pfd->pq;
-		struct epoll_event ev;
-		pfd->closing = true;
+	nni_posix_pollq *pq  = pfd->pq;
+	uint64_t         one = 1;
 
-		(void) shutdown(pfd->fd, SHUT_RDWR);
-		(void) epoll_ctl(pq->epfd, EPOLL_CTL_DEL, pfd->fd, &ev);
+	if (pq == NULL) {
+		return;
 	}
-	nni_mtx_unlock(&pfd->mtx);
+	if (nni_atomic_flag_test_and_set(&pfd->stopped)) {
+		return;
+	}
+
+	nni_posix_pfd_close(pfd);
+
+	NNI_ASSERT(!nni_thr_is_self(&pq->thr));
+
+	nni_mtx_lock(&pq->mtx);
+	if (!pq->close) {
+		nni_list_append(&pq->reapq, pfd);
+
+		if (write(pq->evfd, &one, sizeof(one)) != sizeof(one)) {
+			nni_panic("BUG! write to epoll fd incorrect!");
+		}
+
+		while (nni_list_node_active(&pfd->node)) {
+			nni_cv_wait(&pq->cv);
+		}
+	}
+	nni_mtx_unlock(&pq->mtx);
 }
 
 void
 nni_posix_pfd_fini(nni_posix_pfd *pfd)
 {
 	nni_posix_pollq *pq = pfd->pq;
-
-	nni_posix_pfd_close(pfd);
-
-	NNI_ASSERT(!nni_thr_is_self(&pq->thr));
-
-	uint64_t one = 1;
-
-	nni_mtx_lock(&pq->mtx);
-	nni_list_append(&pq->reapq, pfd);
-
-	if (write(pq->evfd, &one, sizeof(one)) != sizeof(one)) {
-		nni_panic("BUG! write to epoll fd incorrect!");
+	if (pq == NULL) {
+		return;
 	}
-
-	while (!pfd->closed) {
-		nni_cv_wait(&pfd->cv);
-	}
-	nni_mtx_unlock(&pq->mtx);
 
 	(void) close(pfd->fd);
-	nni_cv_fini(&pfd->cv);
-	nni_mtx_fini(&pfd->mtx);
-	NNI_FREE_STRUCT(pfd);
+	pfd->fd = -1;
 }
 
 static void
 nni_posix_pollq_reap(nni_posix_pollq *pq)
 {
 	nni_posix_pfd *pfd;
-	nni_mtx_lock(&pq->mtx);
 	while ((pfd = nni_list_first(&pq->reapq)) != NULL) {
 		nni_list_remove(&pq->reapq, pfd);
-
-		pfd->closed = true;
-		nni_cv_wake(&pfd->cv);
 	}
-	nni_mtx_unlock(&pq->mtx);
+	nni_cv_wake(&pq->cv);
 }
 
 static void
-nni_posix_poll_thr(void *arg)
+nni_epoll_thr(void *arg)
 {
-	nni_posix_pollq *  pq = arg;
+	nni_posix_pollq   *pq = arg;
 	struct epoll_event events[NNI_MAX_EPOLL_EVENTS];
 
 	for (;;) {
@@ -226,36 +195,25 @@ nni_posix_poll_thr(void *arg)
 			if ((ev->data.ptr == NULL) &&
 			    (ev->events & (unsigned) POLLIN)) {
 				uint64_t clear;
-				if (read(pq->evfd, &clear, sizeof(clear)) !=
-				    sizeof(clear)) {
-					nni_panic("read from evfd incorrect!");
-				}
+				if (read(pq->evfd, &clear, sizeof(clear))) {}
 				reap = true;
 			} else {
-				nni_posix_pfd *  pfd = ev->data.ptr;
-				nni_posix_pfd_cb cb;
-				void *           cbarg;
-				unsigned         mask;
+				nni_posix_pfd *pfd = ev->data.ptr;
+				unsigned       mask;
 
 				mask = ev->events &
-				    ((unsigned) EPOLLIN | (unsigned) EPOLLOUT |
-				        (unsigned) EPOLLERR);
+				    ((unsigned) (EPOLLIN | EPOLLOUT |
+				        EPOLLERR | EPOLLHUP));
 
-				nni_mtx_lock(&pfd->mtx);
-				pfd->events &= ~mask;
-				cb    = pfd->cb;
-				cbarg = pfd->arg;
-				nni_mtx_unlock(&pfd->mtx);
+				nni_atomic_and(&pfd->events, (int) ~mask);
 
-				if (cb != NULL) {
-					cb(pfd, mask, cbarg);
-				}
+				pfd->cb(pfd->arg, mask);
 			}
 		}
 
 		if (reap) {
-			nni_posix_pollq_reap(pq);
 			nni_mtx_lock(&pq->mtx);
+			nni_posix_pollq_reap(pq);
 			if (pq->close) {
 				nni_mtx_unlock(&pq->mtx);
 				return;
@@ -266,28 +224,30 @@ nni_posix_poll_thr(void *arg)
 }
 
 static void
-nni_posix_pollq_destroy(nni_posix_pollq *pq)
+nni_epoll_pq_destroy(nni_posix_pollq *pq)
 {
 	uint64_t one = 1;
 
-	nni_mtx_lock(&pq->mtx);
-	pq->close = true;
+	if (pq->init) {
+		nni_mtx_lock(&pq->mtx);
+		pq->close = true;
 
-	if (write(pq->evfd, &one, sizeof(one)) != sizeof(one)) {
-		nni_panic("BUG! unable to write to evfd!");
+		if (write(pq->evfd, &one, sizeof(one)) != sizeof(one)) {
+			nni_panic("BUG! unable to write to evfd!");
+		}
+		nni_mtx_unlock(&pq->mtx);
+
+		nni_thr_fini(&pq->thr);
+
+		close(pq->evfd);
+		close(pq->epfd);
+
+		nni_mtx_fini(&pq->mtx);
 	}
-	nni_mtx_unlock(&pq->mtx);
-
-	nni_thr_fini(&pq->thr);
-
-	close(pq->evfd);
-	close(pq->epfd);
-
-	nni_mtx_fini(&pq->mtx);
 }
 
 static int
-nni_posix_pollq_add_eventfd(nni_posix_pollq *pq)
+nni_epoll_pq_add_eventfd(nni_posix_pollq *pq)
 {
 	struct epoll_event ev;
 	int                fd;
@@ -312,9 +272,15 @@ nni_posix_pollq_add_eventfd(nni_posix_pollq *pq)
 }
 
 static int
-nni_posix_pollq_create(nni_posix_pollq *pq)
+nni_epoll_pq_create(nni_posix_pollq *pq)
 {
 	int rv;
+
+	NNI_LIST_INIT(&pq->reapq, nni_posix_pfd, node);
+	nni_mtx_init(&pq->mtx);
+	nni_cv_init(&pq->cv, &pq->mtx);
+	pq->epfd = -1;
+	pq->init = true;
 
 #if NNG_HAVE_EPOLL_CREATE1
 	if ((pq->epfd = epoll_create1(EPOLL_CLOEXEC)) < 0) {
@@ -329,15 +295,12 @@ nni_posix_pollq_create(nni_posix_pollq *pq)
 
 	pq->close = false;
 
-	NNI_LIST_INIT(&pq->reapq, nni_posix_pfd, node);
-	nni_mtx_init(&pq->mtx);
-
-	if ((rv = nni_posix_pollq_add_eventfd(pq)) != 0) {
+	if ((rv = nni_epoll_pq_add_eventfd(pq)) != 0) {
 		(void) close(pq->epfd);
 		nni_mtx_fini(&pq->mtx);
 		return (rv);
 	}
-	if ((rv = nni_thr_init(&pq->thr, nni_posix_poll_thr, pq)) != 0) {
+	if ((rv = nni_thr_init(&pq->thr, nni_epoll_thr, pq)) != 0) {
 		(void) close(pq->epfd);
 		(void) close(pq->evfd);
 		nni_mtx_fini(&pq->mtx);
@@ -349,15 +312,48 @@ nni_posix_pollq_create(nni_posix_pollq *pq)
 }
 
 int
-nni_posix_pollq_sysinit(void)
+nni_posix_pollq_sysinit(nng_init_params *params)
 {
-	return (nni_posix_pollq_create(&nni_posix_global_pollq));
+	int16_t num_thr;
+	int16_t max_thr;
+
+	max_thr = params->max_poller_threads;
+	num_thr = params->num_poller_threads;
+
+	if ((max_thr > 0) && (num_thr > max_thr)) {
+		num_thr = max_thr;
+	}
+	if (num_thr < 1) {
+		num_thr = 1;
+	}
+	params->num_poller_threads = num_thr;
+	if ((nni_epoll_pqs = NNI_ALLOC_STRUCTS(nni_epoll_pqs, num_thr)) ==
+	    NULL) {
+		return (NNG_ENOMEM);
+	}
+
+	nni_epoll_npq = num_thr;
+	for (int i = 0; i < num_thr; i++) {
+		int rv;
+		if ((rv = nni_epoll_pq_create(&nni_epoll_pqs[i])) != 0) {
+			nni_posix_pollq_sysfini();
+			return (rv);
+		}
+	}
+	return (0);
 }
 
 void
 nni_posix_pollq_sysfini(void)
 {
-	nni_posix_pollq_destroy(&nni_posix_global_pollq);
+	if (nni_epoll_npq > 0) {
+		for (int i = 0; i < nni_epoll_npq; i++) {
+			nni_epoll_pq_destroy(&nni_epoll_pqs[i]);
+		}
+		NNI_FREE_STRUCTS(nni_epoll_pqs, nni_epoll_npq);
+		nni_epoll_pqs = NULL;
+		nni_epoll_npq = 0;
+	}
 }
 
 #endif

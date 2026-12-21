@@ -4,3 +4,4 @@ $(NNG)/platform/posix/posix_pollq_epoll.o
 $(NNG)/platform/posix/posix_pollq_kqueue.o
 $(NNG)/platform/posix/posix_pollq_poll.o
 $(NNG)/platform/posix/posix_pollq_port.o
+$(NNG)/platform/posix/posix_pollq_select.o

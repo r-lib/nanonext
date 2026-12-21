@@ -17,7 +17,8 @@
 #include <execinfo.h>
 #endif
 
-#include "core/nng_impl.h"
+#include "panic.h"
+#include "platform.h"
 
 void
 nni_show_backtrace(void)
@@ -63,5 +64,5 @@ nni_panic(const char *fmt, ...)
 void
 nni_println(const char *msg)
 {
-	nni_plat_println(msg);
+	nni_plat_printf("%s\n", msg);
 }

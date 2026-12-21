@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -35,7 +35,6 @@ win_io_handler(void *arg)
 		    win_io_h, &cnt, &key, &olpd, INFINITE);
 
 		if (olpd == NULL) {
-			NNI_ASSERT(ok == FALSE);
 			break;
 		}
 
@@ -59,31 +58,23 @@ nni_win_io_init(nni_win_io *io, nni_win_io_cb cb, void *ptr)
 {
 	ZeroMemory(&io->olpd, sizeof(io->olpd));
 
-	io->cb  = cb;
-	io->ptr = ptr;
-	io->aio = NULL;
+	io->cb          = cb;
+	io->ptr         = ptr;
+	io->aio         = NULL;
+	io->olpd.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
 }
 
 int
-nni_win_io_sysinit(void)
+nni_win_io_sysinit(nng_init_params *params)
 {
-	HANDLE h;
-	int    i;
-	int    rv;
-	int    num_thr;
-	int    max_thr;
+	HANDLE  h;
+	int     i;
+	int     rv;
+	int16_t num_thr;
+	int16_t max_thr;
 
-#ifndef NNG_MAX_POLLER_THREADS
-#define NNG_MAX_POLLER_THREADS 8
-#endif
-#ifndef NNG_NUM_POLLER_THREADS
-#define NNG_NUM_POLLER_THREADS (nni_plat_ncpu())
-#endif
-	max_thr = (int) nni_init_get_param(
-	    NNG_INIT_MAX_POLLER_THREADS, NNG_MAX_POLLER_THREADS);
-
-	num_thr = (int) nni_init_get_param(
-	    NNG_INIT_NUM_POLLER_THREADS, NNG_NUM_POLLER_THREADS);
+	max_thr = params->max_poller_threads;
+	num_thr = params->num_poller_threads;
 
 	if ((max_thr > 0) && (num_thr > max_thr)) {
 		num_thr = max_thr;
@@ -91,7 +82,7 @@ nni_win_io_sysinit(void)
 	if (num_thr < 1) {
 		num_thr = 1;
 	}
-	nni_init_set_effective(NNG_INIT_NUM_POLLER_THREADS, num_thr);
+	params->num_poller_threads = num_thr;
 	if ((win_io_thrs = NNI_ALLOC_STRUCTS(win_io_thrs, num_thr)) == NULL) {
 		return (NNG_ENOMEM);
 	}
@@ -99,7 +90,8 @@ nni_win_io_sysinit(void)
 
 	h = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, num_thr);
 	if (h == NULL) {
-		return (nni_win_error(GetLastError()));
+		rv = nni_win_error(GetLastError());
+		goto fail;
 	}
 	win_io_h = h;
 
@@ -127,14 +119,19 @@ nni_win_io_sysfini(void)
 	HANDLE h;
 
 	if ((h = win_io_h) != NULL) {
+		for (i = 0; i < win_io_nthr; i++) {
+			PostQueuedCompletionStatus(h, 0, 0, NULL);
+		}
 		CloseHandle(h);
+		for (i = 0; i < win_io_nthr; i++) {
+			nni_thr_fini(&win_io_thrs[i]);
+		}
 		win_io_h = NULL;
-	}
-	for (i = 0; i < win_io_nthr; i++) {
-		nni_thr_fini(&win_io_thrs[i]);
 	}
 
 	NNI_FREE_STRUCTS(win_io_thrs, win_io_nthr);
+	win_io_thrs = NULL;
+	win_io_nthr = 0;
 }
 
 #endif

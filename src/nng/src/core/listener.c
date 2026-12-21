@@ -9,19 +9,20 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
-#include "core/strs.h"
+#include "defs.h"
 #include "nng/nng.h"
+#include "nng_impl.h"
+#include "strs.h"
+
 #include "sockimpl.h"
 
-#include <stdio.h>
 #include <string.h>
 
 static void listener_accept_start(nni_listener *);
 static void listener_accept_cb(void *);
 static void listener_timer_cb(void *);
 
-static nni_id_map listeners    = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, 0);
+static nni_id_map listeners    = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, false);
 static nni_mtx    listeners_lk = NNI_MTX_INITIALIZER;
 
 uint32_t
@@ -39,8 +40,8 @@ nni_listener_destroy(nni_listener *l)
 	if (l->l_data != NULL) {
 		l->l_ops.l_fini(l->l_data);
 	}
-	nni_url_free(l->l_url);
-	NNI_FREE_STRUCT(l);
+	nni_url_fini(&l->l_url);
+	nni_free(l, NNI_ALIGN_UP(sizeof(*l)) + l->l_ops.l_size);
 }
 
 #ifdef NNG_ENABLE_STATS
@@ -51,10 +52,12 @@ listener_stat_init(
 	nni_stat_init(item, info);
 	nni_stat_add(&l->st_root, item);
 }
+#endif
 
 static void
 listener_stats_init(nni_listener *l)
 {
+#ifdef NNG_ENABLE_STATS
 	static const nni_stat_info root_info = {
 		.si_name = "listener",
 		.si_desc = "listener statistics",
@@ -69,12 +72,6 @@ listener_stats_init(nni_listener *l)
 		.si_name = "socket",
 		.si_desc = "socket id",
 		.si_type = NNG_STAT_ID,
-	};
-	static const nni_stat_info url_info = {
-		.si_name  = "url",
-		.si_desc  = "listener url",
-		.si_type  = NNG_STAT_STRING,
-		.si_alloc = true,
 	};
 	static const nni_stat_info pipes_info = {
 		.si_name   = "pipes",
@@ -141,7 +138,6 @@ listener_stats_init(nni_listener *l)
 
 	listener_stat_init(l, &l->st_id, &id_info);
 	listener_stat_init(l, &l->st_sock, &sock_info);
-	listener_stat_init(l, &l->st_url, &url_info);
 	listener_stat_init(l, &l->st_pipes, &pipes_info);
 	listener_stat_init(l, &l->st_accept, &accept_info);
 	listener_stat_init(l, &l->st_disconnect, &disconnect_info);
@@ -156,10 +152,23 @@ listener_stats_init(nni_listener *l)
 	nni_stat_set_id(&l->st_root, (int) l->l_id);
 	nni_stat_set_id(&l->st_id, (int) l->l_id);
 	nni_stat_set_id(&l->st_sock, (int) nni_sock_id(l->l_sock));
-	nni_stat_set_string(&l->st_url, l->l_url->u_rawurl);
-	nni_stat_register(&l->st_root);
-}
+#else
+	NNI_ARG_UNUSED(l);
 #endif
+}
+
+static void
+listener_register_stats(nni_listener *l)
+{
+#ifdef NNG_ENABLE_STATS
+	nni_stat_set_id(&l->st_root, (int) l->l_id);
+	nni_stat_set_id(&l->st_id, (int) l->l_id);
+	nni_stat_set_id(&l->st_sock, (int) nni_sock_id(l->l_sock));
+	nni_stat_register(&l->st_root);
+#else
+	NNI_ARG_UNUSED(l);
+#endif
+}
 
 void
 nni_listener_bump_error(nni_listener *l, int err)
@@ -196,28 +205,12 @@ nni_listener_bump_error(nni_listener *l, int err)
 #endif
 }
 
-int
-nni_listener_create(nni_listener **lp, nni_sock *s, const char *url_str)
+static int
+nni_listener_init(nni_listener *l, nni_sock *s, nni_sp_tran *tran)
 {
-	nni_sp_tran  *tran;
-	nni_listener *l;
-	int           rv;
-	nni_url      *url;
+	int   rv;
+	void *lp;
 
-	if ((rv = nni_url_parse(&url, url_str)) != 0) {
-		return (rv);
-	}
-	if (((tran = nni_sp_tran_find(url)) == NULL) ||
-	    (tran->tran_listener == NULL)) {
-		nni_url_free(url);
-		return (NNG_ENOTSUP);
-	}
-
-	if ((l = NNI_ALLOC_STRUCT(l)) == NULL) {
-		nni_url_free(url);
-		return (NNG_ENOMEM);
-	}
-	l->l_url    = url;
 	l->l_closed = false;
 	l->l_data   = NULL;
 	l->l_ref    = 1;
@@ -233,22 +226,51 @@ nni_listener_create(nni_listener **lp, nni_sock *s, const char *url_str)
 	nni_aio_init(&l->l_acc_aio, listener_accept_cb, l);
 	nni_aio_init(&l->l_tmo_aio, listener_timer_cb, l);
 
-	nni_mtx_lock(&listeners_lk);
-	rv = nni_id_alloc32(&listeners, &l->l_id, l);
-	nni_mtx_unlock(&listeners_lk);
-
-#ifdef NNG_ENABLE_STATS
 	listener_stats_init(l);
-#endif
 
-	if ((rv != 0) || ((rv = l->l_ops.l_init(&l->l_data, url, l)) != 0) ||
-	    ((rv = nni_sock_add_listener(s, l)) != 0)) {
+	l->l_data = ((uint8_t *) l) + NNI_ALIGN_UP(sizeof(*l));
+	lp        = l->l_data;
+
+	rv = l->l_ops.l_init(lp, &l->l_url, l);
+
+	if (rv == 0) {
+		rv = nni_sock_add_listener(s, l);
+	}
+
+	if (rv == 0) {
 		nni_mtx_lock(&listeners_lk);
-		nni_id_remove(&listeners, l->l_id);
+		rv = nni_id_alloc32(&listeners, &l->l_id, l);
 		nni_mtx_unlock(&listeners_lk);
-#ifdef NNG_ENABLE_STATS
-		nni_stat_unregister(&l->st_root);
-#endif
+	}
+
+	if (rv == 0) {
+		listener_register_stats(l);
+	}
+
+	return (rv);
+}
+
+int
+nni_listener_create_url(nni_listener **lp, nni_sock *s, const nng_url *url)
+{
+	nni_sp_tran  *tran;
+	nni_listener *l;
+	int           rv;
+	size_t        sz;
+
+	if (((tran = nni_sp_tran_find(nng_url_scheme(url))) == NULL) ||
+	    (tran->tran_listener == NULL)) {
+		return (NNG_ENOTSUP);
+	}
+	sz = NNI_ALIGN_UP(sizeof(*l)) + tran->tran_listener->l_size;
+	if ((l = nni_zalloc(sz)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if ((rv = nni_url_clone_inline(&l->l_url, url)) != 0) {
+		nni_free(l, sz);
+		return (rv);
+	}
+	if ((rv = nni_listener_init(l, s, tran)) != 0) {
 		nni_listener_destroy(l);
 		return (rv);
 	}
@@ -258,14 +280,38 @@ nni_listener_create(nni_listener **lp, nni_sock *s, const char *url_str)
 }
 
 int
-nni_listener_find(nni_listener **lp, uint32_t id)
+nni_listener_create(nni_listener **lp, nni_sock *s, const char *url_str)
 {
-	int           rv;
+	nni_sp_tran  *tran;
 	nni_listener *l;
+	int           rv;
+	size_t        sz;
 
-	if ((rv = nni_init()) != 0) {
+	if (((tran = nni_sp_tran_find(url_str)) == NULL) ||
+	    (tran->tran_listener == NULL)) {
+		return (NNG_ENOTSUP);
+	}
+	sz = NNI_ALIGN_UP(sizeof(*l)) + tran->tran_listener->l_size;
+	if ((l = nni_zalloc(sz)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+
+	if ((rv = nni_url_parse_inline(&l->l_url, url_str)) != 0) {
+		nni_free(l, sz);
 		return (rv);
 	}
+	if ((rv = nni_listener_init(l, s, tran)) != 0) {
+		nni_listener_destroy(l);
+		return (rv);
+	}
+	*lp = l;
+	return (0);
+}
+
+int
+nni_listener_find(nni_listener **lp, uint32_t id)
+{
+	nni_listener *l;
 
 	nni_mtx_lock(&listeners_lk);
 	if ((l = nni_id_get(&listeners, id)) != NULL) {
@@ -330,7 +376,7 @@ listener_timer_cb(void *arg)
 {
 	nni_listener *l = arg;
 
-	if (nni_aio_result(&l->l_tmo_aio) == 0) {
+	if (nni_aio_result(&l->l_tmo_aio) == NNG_OK) {
 		listener_accept_start(l);
 	}
 }
@@ -340,27 +386,32 @@ listener_accept_cb(void *arg)
 {
 	nni_listener *l   = arg;
 	nni_aio      *aio = &l->l_acc_aio;
-	int           rv;
+	nng_err       rv;
 
 	switch ((rv = nni_aio_result(aio))) {
-	case 0:
+	case NNG_OK:
 #ifdef NNG_ENABLE_STATS
 		nni_stat_inc(&l->st_accept, 1);
 #endif
-		nni_listener_add_pipe(l, nni_aio_get_output(aio, 0));
+		nni_pipe_start(nni_aio_get_output(aio, 0));
 		listener_accept_start(l);
 		break;
 	case NNG_ECONNABORTED:
+		nng_log_debug("NNG-ACCEPT-ABORT",
+		    "Connection for socket<%u>: %s", nni_sock_id(l->l_sock),
+		    nng_strerror(rv));
+		nni_listener_bump_error(l, rv);
+		break;
 	case NNG_ECONNRESET:
 	case NNG_ETIMEDOUT:
 	case NNG_EPEERAUTH:
 		nng_log_warn("NNG-ACCEPT-FAIL",
-		    "Failed accepting for socket<%u> on %s: %s",
-		    nni_sock_id(l->l_sock), l->l_url->u_rawurl,
-		    nng_strerror(rv));
+		    "Failed accepting for socket<%u>: %s",
+		    nni_sock_id(l->l_sock), nng_strerror(rv));
 		nni_listener_bump_error(l, rv);
 		listener_accept_start(l);
 		break;
+	case NNG_ESTOPPED:
 	case NNG_ECLOSED:
 	case NNG_ECANCELED:
 		nni_listener_bump_error(l, rv);
@@ -381,30 +432,26 @@ listener_accept_start(nni_listener *l)
 int
 nni_listener_start(nni_listener *l, int flags)
 {
-	int    rv;
-	char  *url;
-	size_t sz;
+	int            rv;
+	const nng_url *url;
+	char           us[NNG_MAXADDRSTRLEN];
 	NNI_ARG_UNUSED(flags);
 
 	if (nni_atomic_flag_test_and_set(&l->l_started)) {
 		return (NNG_ESTATE);
 	}
 
-	if ((rv = l->l_ops.l_bind(l->l_data)) != 0) {
-		nng_log_warn("NNG-BIND-FAIL",
-		    "Failed binding socket<%u> to %s: %s",
-		    nni_sock_id(l->l_sock), l->l_url->u_rawurl,
-		    nng_strerror(rv));
+	if ((rv = l->l_ops.l_bind(l->l_data, &l->l_url)) != 0) {
+		nng_log_warn("NNG-BIND-FAIL", "Failed binding socket<%u>: %s",
+		    nni_sock_id(l->l_sock), nng_strerror(rv));
 		nni_listener_bump_error(l, rv);
 		nni_atomic_flag_reset(&l->l_started);
 		return (rv);
 	}
-	sz = sizeof(url);
-	(void) (nni_listener_getopt(
-	    l, NNG_OPT_URL, &url, &sz, NNI_TYPE_STRING));
+	url = nni_listener_url(l);
+	nng_url_sprintf(us, sizeof(us), url);
 	nng_log_info("NNG-LISTEN", "Starting listener for socket<%u> on %s",
-	    nni_sock_id(l->l_sock), url);
-	nni_strfree(url);
+	    nni_sock_id(l->l_sock), us);
 
 	listener_accept_start(l);
 
@@ -414,9 +461,10 @@ nni_listener_start(nni_listener *l, int flags)
 void
 nni_listener_stop(nni_listener *l)
 {
+	l->l_ops.l_close(l->l_data);
 	nni_aio_stop(&l->l_tmo_aio);
 	nni_aio_stop(&l->l_acc_aio);
-	l->l_ops.l_close(l->l_data);
+	l->l_ops.l_stop(l->l_data);
 }
 
 nni_sock *
@@ -430,10 +478,6 @@ nni_listener_setopt(
     nni_listener *l, const char *name, const void *val, size_t sz, nni_type t)
 {
 	nni_option *o;
-
-	if (strcmp(name, NNG_OPT_URL) == 0) {
-		return (NNG_EREADONLY);
-	}
 
 	if (l->l_ops.l_setopt != NULL) {
 		int rv = l->l_ops.l_setopt(l->l_data, name, val, sz, t);
@@ -479,17 +523,40 @@ nni_listener_getopt(
 		return (o->o_get(l->l_data, val, szp, t));
 	}
 
-	if (strcmp(name, NNG_OPT_URL) == 0) {
-		return (nni_copyout_str(l->l_url->u_rawurl, val, szp, t));
-	}
-
 	return (nni_sock_getopt(l->l_sock, name, val, szp, t));
 }
 
-const nng_url *
+int
+nni_listener_get_tls(nni_listener *l, nng_tls_config **cfgp)
+{
+	if (l->l_ops.l_get_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->l_ops.l_get_tls(l->l_data, cfgp));
+}
+
+int
+nni_listener_set_tls(nni_listener *l, nng_tls_config *cfg)
+{
+	if (l->l_ops.l_set_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->l_ops.l_set_tls(l->l_data, cfg));
+}
+
+nng_err
+nni_listener_set_security_descriptor(nni_listener *l, void *desc)
+{
+	if (l->l_ops.l_set_security_descriptor == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->l_ops.l_set_security_descriptor(l->l_data, desc));
+}
+
+nng_url *
 nni_listener_url(nni_listener *l)
 {
-	return (l->l_url);
+	return (&l->l_url);
 }
 
 void

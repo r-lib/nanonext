@@ -11,7 +11,7 @@
 #ifndef CORE_MSGQUEUE_H
 #define CORE_MSGQUEUE_H
 
-#include "nng_impl.h"
+#include "defs.h"
 #include "pollable.h"
 
 typedef struct nni_msgq nni_msgq;

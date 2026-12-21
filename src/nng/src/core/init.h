@@ -11,16 +11,13 @@
 #ifndef CORE_INIT_H
 #define CORE_INIT_H
 
-#include "core/nng_impl.h"
+#include "defs.h"
 
-int nni_init(void);
+nng_init_params *nni_init_get_params(void);
 
-void nni_fini(void);
+bool nni_init_was_called(void);
 
-void nni_init_set_param(nng_init_parameter, uint64_t value);
-
-uint64_t nni_init_get_param(nng_init_parameter parameter, uint64_t default_value);
-
-void nni_init_set_effective(nng_init_parameter p, uint64_t value);
+void nni_strerror_sys_init(void);
+void nni_strerror_sys_fini(void);
 
 #endif

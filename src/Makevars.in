@@ -40,6 +40,8 @@ $(SHLIB): $(OBJECTS)
 # the poller/rand variant without editing rules.
 $(NNG)/core/aio.o: $(NNG)/core/aio.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/aio.c -o $@
+$(NNG)/core/alloc.o: $(NNG)/core/alloc.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/alloc.c -o $@
 $(NNG)/core/device.o: $(NNG)/core/device.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/device.c -o $@
 $(NNG)/core/dialer.o: $(NNG)/core/dialer.c
@@ -70,6 +72,8 @@ $(NNG)/core/pollable.o: $(NNG)/core/pollable.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/pollable.c -o $@
 $(NNG)/core/reap.o: $(NNG)/core/reap.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/reap.c -o $@
+$(NNG)/core/refcnt.o: $(NNG)/core/refcnt.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/refcnt.c -o $@
 $(NNG)/core/sockaddr.o: $(NNG)/core/sockaddr.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/core/sockaddr.c -o $@
 $(NNG)/core/socket.o: $(NNG)/core/socket.c
@@ -142,8 +146,6 @@ $(NNG)/sp/transport/tls/tls.o: $(NNG)/sp/transport/tls/tls.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/sp/transport/tls/tls.c -o $@
 $(NNG)/sp/transport/ws/websocket.o: $(NNG)/sp/transport/ws/websocket.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/sp/transport/ws/websocket.c -o $@
-$(NNG)/supplemental/base64/base64.o: $(NNG)/supplemental/base64/base64.c
-	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/base64/base64.c -o $@
 $(NNG)/supplemental/http/http_chunk.o: $(NNG)/supplemental/http/http_chunk.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/http/http_chunk.c -o $@
 $(NNG)/supplemental/http/http_client.o: $(NNG)/supplemental/http/http_client.c
@@ -158,12 +160,20 @@ $(NNG)/supplemental/http/http_schemes.o: $(NNG)/supplemental/http/http_schemes.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/http/http_schemes.c -o $@
 $(NNG)/supplemental/http/http_server.o: $(NNG)/supplemental/http/http_server.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/http/http_server.c -o $@
-$(NNG)/supplemental/sha1/sha1.o: $(NNG)/supplemental/sha1/sha1.c
-	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/sha1/sha1.c -o $@
-$(NNG)/supplemental/tls/mbedtls/tls.o: $(NNG)/supplemental/tls/mbedtls/tls.c
-	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/mbedtls/tls.c -o $@
+$(NNG)/supplemental/tls/mbedtls/mbedtls.o: $(NNG)/supplemental/tls/mbedtls/mbedtls.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/mbedtls/mbedtls.c -o $@
 $(NNG)/supplemental/tls/tls_common.o: $(NNG)/supplemental/tls/tls_common.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/tls_common.c -o $@
+$(NNG)/supplemental/tls/tls_dialer.o: $(NNG)/supplemental/tls/tls_dialer.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/tls_dialer.c -o $@
+$(NNG)/supplemental/tls/tls_listener.o: $(NNG)/supplemental/tls/tls_listener.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/tls_listener.c -o $@
+$(NNG)/supplemental/tls/tls_stream.o: $(NNG)/supplemental/tls/tls_stream.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/tls/tls_stream.c -o $@
+$(NNG)/supplemental/websocket/base64.o: $(NNG)/supplemental/websocket/base64.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/websocket/base64.c -o $@
+$(NNG)/supplemental/websocket/sha1.o: $(NNG)/supplemental/websocket/sha1.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/websocket/sha1.c -o $@
 $(NNG)/supplemental/websocket/websocket.o: $(NNG)/supplemental/websocket/websocket.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/supplemental/websocket/websocket.c -o $@
 $(MBED)/aes.o: $(MBED)/aes.c
@@ -256,6 +266,8 @@ $(MBED)/ssl_ciphersuites.o: $(MBED)/ssl_ciphersuites.c
 	$(CC) $(MBED_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(MBED)/ssl_ciphersuites.c -o $@
 $(MBED)/ssl_client.o: $(MBED)/ssl_client.c
 	$(CC) $(MBED_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(MBED)/ssl_client.c -o $@
+$(MBED)/ssl_cookie.o: $(MBED)/ssl_cookie.c
+	$(CC) $(MBED_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(MBED)/ssl_cookie.c -o $@
 $(MBED)/ssl_msg.o: $(MBED)/ssl_msg.c
 	$(CC) $(MBED_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(MBED)/ssl_msg.c -o $@
 $(MBED)/ssl_tls.o: $(MBED)/ssl_tls.c
@@ -328,8 +340,12 @@ $(NNG)/platform/posix/posix_pollq_poll.o: $(NNG)/platform/posix/posix_pollq_poll
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_pollq_poll.c -o $@
 $(NNG)/platform/posix/posix_pollq_port.o: $(NNG)/platform/posix/posix_pollq_port.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_pollq_port.c -o $@
+$(NNG)/platform/posix/posix_pollq_select.o: $(NNG)/platform/posix/posix_pollq_select.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_pollq_select.c -o $@
 $(NNG)/platform/posix/posix_rand_arc4random.o: $(NNG)/platform/posix/posix_rand_arc4random.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_rand_arc4random.c -o $@
+$(NNG)/platform/posix/posix_rand_getentropy.o: $(NNG)/platform/posix/posix_rand_getentropy.c
+	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_rand_getentropy.c -o $@
 $(NNG)/platform/posix/posix_rand_getrandom.o: $(NNG)/platform/posix/posix_rand_getrandom.c
 	$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c $(NNG)/platform/posix/posix_rand_getrandom.c -o $@
 $(NNG)/platform/posix/posix_rand_urandom.o: $(NNG)/platform/posix/posix_rand_urandom.c

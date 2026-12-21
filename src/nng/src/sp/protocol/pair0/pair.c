@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,11 +8,20 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdlib.h>
+#include "../../../core/aio.h"
+#include "../../../core/defs.h"
+#include "../../../core/lmq.h"
+#include "../../../core/message.h"
+#include "../../../core/pipe.h"
+#include "../../../core/pollable.h"
+#include "../../../core/protocol.h"
+#include "../../../core/socket.h"
 
-#include "core/nng_impl.h"
-#include "core/pipe.h"
-#include "nng/protocol/pair0/pair.h"
+#ifdef NNG_ENABLE_STATS
+#define BUMP_STAT(x) nni_stat_inc(x, 1)
+#else
+#define BUMP_STAT(x)
+#endif
 
 #ifndef NNI_PROTO_PAIR_V0
 #define NNI_PROTO_PAIR_V0 NNI_PROTO(1, 0)
@@ -28,6 +37,7 @@ static void pair0_send_sched(pair0_sock *);
 static void pair0_pipe_send(pair0_pipe *, nni_msg *);
 
 struct pair0_sock {
+	nni_sock    *nsock;
 	pair0_pipe  *p;
 	nni_mtx      mtx;
 	nni_lmq      wmq;
@@ -38,6 +48,9 @@ struct pair0_sock {
 	nni_pollable writable;
 	bool         rd_ready;
 	bool         wr_ready;
+#ifdef NNG_ENABLE_STATS
+	nni_stat_item stat_already;
+#endif
 };
 
 struct pair0_pipe {
@@ -51,7 +64,8 @@ static void
 pair0_sock_init(void *arg, nni_sock *sock)
 {
 	pair0_sock *s = arg;
-	NNI_ARG_UNUSED(sock);
+
+	s->nsock = sock;
 
 	nni_mtx_init(&s->mtx);
 
@@ -63,6 +77,13 @@ pair0_sock_init(void *arg, nni_sock *sock)
 	nni_pollable_init(&s->readable);
 
 	s->p = NULL;
+#ifdef NNG_ENABLE_STATS
+	NNI_STAT_LOCK(already_info, "already",
+	    "pipes rejected (already connected)", NNG_STAT_COUNTER,
+	    NNG_UNIT_NONE);
+	nni_stat_init_lock(&s->stat_already, &already_info, &s->mtx);
+	nni_sock_add_stat(sock, &s->stat_already);
+#endif
 }
 
 static void
@@ -129,7 +150,7 @@ pair0_pipe_init(void *arg, nni_pipe *pipe, void *pair)
 }
 
 static void
-pair0_cancel(nni_aio *aio, void *arg, int rv)
+pair0_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	pair0_sock *s = arg;
 
@@ -156,6 +177,7 @@ pair0_pipe_start(void *arg)
 
 	nni_mtx_lock(&s->mtx);
 	if (s->p != NULL) {
+		BUMP_STAT(&s->stat_already);
 		nni_mtx_unlock(&s->mtx);
 		nng_log_warn("NNG-PAIR-BUSY",
 		    "Peer pipe protocol %d is already paired, rejected.",
@@ -190,22 +212,22 @@ pair0_pipe_recv_cb(void *arg)
 	nni_msg    *msg;
 	nni_aio    *a;
 
-	if (nni_aio_result(&p->aio_recv) != 0) {
+	if (nni_aio_result(&p->aio_recv) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
 
 	msg = nni_aio_get_msg(&p->aio_recv);
 	nni_msg_set_pipe(msg, nni_pipe_id(p->pipe));
+	nni_sock_bump_rx(s->nsock, nni_msg_len(msg));
 
 	nni_mtx_lock(&s->mtx);
 
 	if ((a = nni_list_first(&s->raq)) != NULL) {
 		nni_aio_list_remove(a);
-		nni_aio_set_msg(a, msg);
 		nni_pipe_recv(p->pipe, &p->aio_recv);
 		nni_mtx_unlock(&s->mtx);
-		nni_aio_finish_sync(a, 0, nni_msg_len(msg));
+		nni_aio_finish_msg_sync(a, msg);
 		return;
 	}
 
@@ -272,7 +294,7 @@ pair0_pipe_send_cb(void *arg)
 {
 	pair0_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_send) != 0) {
+	if (nni_aio_result(&p->aio_send) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_send));
 		nni_aio_set_msg(&p->aio_send, NULL);
 		nni_pipe_close(p->pipe);
@@ -324,14 +346,11 @@ pair0_sock_send(void *arg, nni_aio *aio)
 	pair0_sock *s = arg;
 	nni_msg    *m;
 	size_t      len;
-	int         rv;
-
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
 
 	m   = nni_aio_get_msg(aio);
 	len = nni_msg_len(m);
+
+	nni_sock_bump_tx(s->nsock, len);
 
 	nni_mtx_lock(&s->mtx);
 	if (s->wr_ready) {
@@ -356,8 +375,7 @@ pair0_sock_send(void *arg, nni_aio *aio)
 		return;
 	}
 
-	if ((rv = nni_aio_schedule(aio, pair0_cancel, s)) != 0) {
-		nni_aio_finish_error(aio, rv);
+	if (!nni_aio_start(aio, pair0_cancel, s)) {
 		nni_mtx_unlock(&s->mtx);
 		return;
 	}
@@ -371,18 +389,12 @@ pair0_sock_recv(void *arg, nni_aio *aio)
 	pair0_sock *s = arg;
 	pair0_pipe *p;
 	nni_msg    *m;
-	int         rv;
-
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
 
 	nni_mtx_lock(&s->mtx);
 	p = s->p;
 
 	if (nni_lmq_get(&s->rmq, &m) == 0) {
-		nni_aio_set_msg(aio, m);
-		nni_aio_finish(aio, 0, nni_msg_len(m));
+		nni_aio_finish_msg(aio, m);
 		if (s->rd_ready) {
 			s->rd_ready = false;
 			m           = nni_aio_get_msg(&p->aio_recv);
@@ -401,30 +413,29 @@ pair0_sock_recv(void *arg, nni_aio *aio)
 		s->rd_ready = false;
 		m           = nni_aio_get_msg(&p->aio_recv);
 		nni_aio_set_msg(&p->aio_recv, NULL);
-		nni_aio_set_msg(aio, m);
-		nni_aio_finish(aio, 0, nni_msg_len(m));
+		nni_aio_finish_msg(aio, m);
 		nni_pipe_recv(p->pipe, &p->aio_recv);
 		nni_pollable_clear(&s->readable);
 		nni_mtx_unlock(&s->mtx);
 		return;
 	}
 
-	if ((rv = nni_aio_schedule(aio, pair0_cancel, s)) != 0) {
-		nni_aio_finish_error(aio, rv);
-	} else {
-		nni_aio_list_append(&s->raq, aio);
+	if (!nni_aio_start(aio, pair0_cancel, s)) {
+		nni_mtx_unlock(&s->mtx);
+		return;
 	}
+	nni_aio_list_append(&s->raq, aio);
 	nni_mtx_unlock(&s->mtx);
 }
 
-static int
+static nng_err
 pair0_set_send_buf_len(void *arg, const void *buf, size_t sz, nni_type t)
 {
 	pair0_sock *s = arg;
 	int         val;
-	int         rv;
+	nng_err     rv;
 
-	if ((rv = nni_copyin_int(&val, buf, sz, 0, 8192, t)) != 0) {
+	if ((rv = nni_copyin_int(&val, buf, sz, 0, 8192, t)) != NNG_OK) {
 		return (rv);
 	}
 	nni_mtx_lock(&s->mtx);
@@ -438,7 +449,7 @@ pair0_set_send_buf_len(void *arg, const void *buf, size_t sz, nni_type t)
 	return (rv);
 }
 
-static int
+static nng_err
 pair0_get_send_buf_len(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	pair0_sock *s = arg;
@@ -451,14 +462,14 @@ pair0_get_send_buf_len(void *arg, void *buf, size_t *szp, nni_opt_type t)
 	return (nni_copyout_int(val, buf, szp, t));
 }
 
-static int
+static nng_err
 pair0_set_recv_buf_len(void *arg, const void *buf, size_t sz, nni_type t)
 {
 	pair0_sock *s = arg;
 	int         val;
-	int         rv;
+	nng_err     rv;
 
-	if ((rv = nni_copyin_int(&val, buf, sz, 0, 8192, t)) != 0) {
+	if ((rv = nni_copyin_int(&val, buf, sz, 0, 8192, t)) != NNG_OK) {
 		return (rv);
 	}
 	nni_mtx_lock(&s->mtx);
@@ -472,7 +483,7 @@ pair0_set_recv_buf_len(void *arg, const void *buf, size_t sz, nni_type t)
 	return (rv);
 }
 
-static int
+static nng_err
 pair0_get_recv_buf_len(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	pair0_sock *s = arg;
@@ -485,41 +496,23 @@ pair0_get_recv_buf_len(void *arg, void *buf, size_t *szp, nni_opt_type t)
 	return (nni_copyout_int(val, buf, szp, t));
 }
 
-static int
-pair0_sock_get_recv_fd(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static nng_err
+pair0_sock_get_recv_fd(void *arg, int *fdp)
 {
 	pair0_sock *s = arg;
-	int         rv;
-	int         fd;
 
-	if ((rv = nni_pollable_getfd(&s->readable, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
+	return (nni_pollable_getfd(&s->readable, fdp));
 }
 
-static int
-pair0_sock_get_send_fd(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static nng_err
+pair0_sock_get_send_fd(void *arg, int *fdp)
 {
 	pair0_sock *s = arg;
-	int         rv;
-	int         fd;
 
-	if ((rv = nni_pollable_getfd(&s->writable, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
+	return (nni_pollable_getfd(&s->writable, fdp));
 }
 
 static nni_option pair0_sock_options[] = {
-	{
-	    .o_name = NNG_OPT_RECVFD,
-	    .o_get  = pair0_sock_get_recv_fd,
-	},
-	{
-	    .o_name = NNG_OPT_SENDFD,
-	    .o_get  = pair0_sock_get_send_fd,
-	},
 	{
 	    .o_name = NNG_OPT_SENDBUF,
 	    .o_get  = pair0_get_send_buf_len,
@@ -545,18 +538,19 @@ static nni_proto_pipe_ops pair0_pipe_ops = {
 };
 
 static nni_proto_sock_ops pair0_sock_ops = {
-	.sock_size    = sizeof(pair0_sock),
-	.sock_init    = pair0_sock_init,
-	.sock_fini    = pair0_sock_fini,
-	.sock_open    = pair0_sock_open,
-	.sock_close   = pair0_sock_close,
-	.sock_send    = pair0_sock_send,
-	.sock_recv    = pair0_sock_recv,
-	.sock_options = pair0_sock_options,
+	.sock_size         = sizeof(pair0_sock),
+	.sock_init         = pair0_sock_init,
+	.sock_fini         = pair0_sock_fini,
+	.sock_open         = pair0_sock_open,
+	.sock_close        = pair0_sock_close,
+	.sock_send         = pair0_sock_send,
+	.sock_recv         = pair0_sock_recv,
+	.sock_recv_poll_fd = pair0_sock_get_recv_fd,
+	.sock_send_poll_fd = pair0_sock_get_send_fd,
+	.sock_options      = pair0_sock_options,
 };
 
 static nni_proto pair0_proto = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
 	.proto_self     = { NNI_PROTO_PAIR_V0, "pair" },
 	.proto_peer     = { NNI_PROTO_PAIR_V0, "pair" },
 	.proto_flags    = NNI_PROTO_FLAG_SNDRCV,
@@ -565,7 +559,6 @@ static nni_proto pair0_proto = {
 };
 
 static nni_proto pair0_proto_raw = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
 	.proto_self     = { NNI_PROTO_PAIR_V0, "pair" },
 	.proto_peer     = { NNI_PROTO_PAIR_V0, "pair" },
 	.proto_flags    = NNI_PROTO_FLAG_SNDRCV | NNI_PROTO_FLAG_RAW,

@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,10 +8,28 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdlib.h>
+#include "../../../core/aio.h"
+#include "../../../core/defs.h"
+#include "../../../core/idhash.h"
+#include "../../../core/list.h"
+#include "../../../core/lmq.h"
+#include "../../../core/message.h"
+#include "../../../core/pipe.h"
+#include "../../../core/platform.h"
+#include "../../../core/pollable.h"
+#include "../../../core/protocol.h"
+#include "../../../core/socket.h"
 
-#include "core/nng_impl.h"
-#include "nng/protocol/survey0/survey.h"
+#ifdef NNG_ENABLE_STATS
+#define BUMP_STAT(x) nni_stat_inc(x, 1)
+#else
+#define BUMP_STAT(x)
+#endif
+
+#define SURVEYOR0_SELF 0x62
+#define SURVEYOR0_PEER 0x63
+#define SURVEYOR0_SELF_NAME "surveyor"
+#define SURVEYOR0_PEER_NAME "respondent"
 
 typedef struct surv0_pipe surv0_pipe;
 typedef struct surv0_sock surv0_sock;
@@ -32,6 +50,7 @@ struct surv0_ctx {
 };
 
 struct surv0_sock {
+	nni_sock      *nsock;
 	int            ttl;
 	nni_list       pipes;
 	nni_mtx        mtx;
@@ -40,6 +59,13 @@ struct surv0_sock {
 	nni_pollable   writable;
 	nni_pollable   readable;
 	nni_atomic_int send_buf;
+#ifdef NNG_ENABLE_STATS
+	nni_stat_item stat_tx_drop;
+	nni_stat_item stat_tx_nopipe;
+	nni_stat_item stat_rx_discard;
+	nni_stat_item stat_rx_nomatch;
+	nni_stat_item stat_rx_malformed;
+#endif
 };
 
 struct surv0_pipe {
@@ -121,7 +147,7 @@ surv0_ctx_init(void *c, void *s)
 }
 
 static void
-surv0_ctx_cancel(nni_aio *aio, void *arg, int rv)
+surv0_ctx_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	surv0_ctx  *ctx  = arg;
 	surv0_sock *sock = ctx->sock;
@@ -146,10 +172,6 @@ surv0_ctx_recv(void *arg, nni_aio *aio)
 	nni_time     now;
 	nni_duration timeout;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
-
 	now = nni_clock();
 
 	nni_mtx_lock(&sock->mtx);
@@ -166,11 +188,8 @@ surv0_ctx_recv(void *arg, nni_aio *aio)
 
 again:
 	if (nni_lmq_get(&ctx->recv_lmq, &msg) != 0) {
-		int rv;
-		if ((rv = nni_aio_schedule(aio, &surv0_ctx_cancel, ctx)) !=
-		    0) {
+		if (!nni_aio_start(aio, &surv0_ctx_cancel, ctx)) {
 			nni_mtx_unlock(&sock->mtx);
-			nni_aio_finish_error(aio, rv);
 			return;
 		}
 		nni_list_append(&ctx->recv_queue, aio);
@@ -199,13 +218,11 @@ surv0_ctx_send(void *arg, nni_aio *aio)
 	nng_duration survey_time;
 	int          rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
-
 	survey_time = nni_atomic_get(&ctx->survey_time);
 
 	nni_mtx_lock(&sock->mtx);
+
+	nni_sock_bump_tx(sock->nsock, len);
 
 	surv0_ctx_abort(ctx, NNG_ECANCELED);
 
@@ -218,6 +235,9 @@ surv0_ctx_send(void *arg, nni_aio *aio)
 	nni_msg_header_append_u32(msg, (uint32_t) ctx->survey_id);
 
 	nni_aio_set_msg(aio, NULL);
+	if (nni_list_empty(&sock->pipes)) {
+		BUMP_STAT(&sock->stat_tx_nopipe);
+	}
 	NNI_LIST_FOREACH (&sock->pipes, pipe) {
 
 		if (!pipe->busy) {
@@ -228,6 +248,8 @@ surv0_ctx_send(void *arg, nni_aio *aio)
 		} else if (!nni_lmq_full(&pipe->send_queue)) {
 			nni_msg_clone(msg);
 			nni_lmq_put(&pipe->send_queue, msg);
+		} else {
+			BUMP_STAT(&sock->stat_tx_drop);
 		}
 	}
 
@@ -256,7 +278,7 @@ surv0_sock_init(void *arg, nni_sock *s)
 {
 	surv0_sock *sock = arg;
 
-	NNI_ARG_UNUSED(s);
+	sock->nsock = s;
 
 	NNI_LIST_INIT(&sock->pipes, surv0_pipe, node);
 	nni_mtx_init(&sock->mtx);
@@ -272,6 +294,35 @@ surv0_sock_init(void *arg, nni_sock *s)
 	surv0_ctx_init(&sock->ctx, sock);
 
 	sock->ttl = 8;
+#ifdef NNG_ENABLE_STATS
+	NNI_STAT_LOCK(tx_drop_info, "tx_drop",
+	    "surveys dropped (send queue full, per pipe)", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(&sock->stat_tx_drop, &tx_drop_info, &sock->mtx);
+	nni_sock_add_stat(s, &sock->stat_tx_drop);
+	NNI_STAT_LOCK(tx_nopipe_info, "tx_nopipe",
+	    "surveys discarded (no connected peers)", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(&sock->stat_tx_nopipe, &tx_nopipe_info, &sock->mtx);
+	nni_sock_add_stat(s, &sock->stat_tx_nopipe);
+	NNI_STAT_LOCK(rx_discard_info, "rx_discard",
+	    "replies dropped (receive queue full)", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(
+	    &sock->stat_rx_discard, &rx_discard_info, &sock->mtx);
+	nni_sock_add_stat(s, &sock->stat_rx_discard);
+	NNI_STAT_LOCK(rx_nomatch_info, "rx_nomatch",
+	    "replies dropped (no matching survey)", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(
+	    &sock->stat_rx_nomatch, &rx_nomatch_info, &sock->mtx);
+	nni_sock_add_stat(s, &sock->stat_rx_nomatch);
+	NNI_STAT_ATOMIC(rx_malformed_info, "rx_malformed",
+	    "malformed messages received", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init(&sock->stat_rx_malformed, &rx_malformed_info);
+	nni_sock_add_stat(s, &sock->stat_rx_malformed);
+#endif
 }
 
 static void
@@ -331,10 +382,10 @@ surv0_pipe_start(void *arg)
 	surv0_pipe *p = arg;
 	surv0_sock *s = p->sock;
 
-	if (nni_pipe_peer(p->pipe) != NNG_SURVEYOR0_PEER) {
+	if (nni_pipe_peer(p->pipe) != SURVEYOR0_PEER) {
 		nng_log_warn("NNG-PEER-MISMATCH",
 		    "Peer protocol mismatch: %d != %d, rejected.",
-		    nni_pipe_peer(p->pipe), NNG_SURVEYOR0_PEER);
+		    nni_pipe_peer(p->pipe), SURVEYOR0_PEER);
 		return (NNG_EPROTO);
 	}
 
@@ -371,7 +422,7 @@ surv0_pipe_send_cb(void *arg)
 	surv0_sock *sock = p->sock;
 	nni_msg    *msg;
 
-	if (nni_aio_result(&p->aio_send) != 0) {
+	if (nni_aio_result(&p->aio_send) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_send));
 		nni_aio_set_msg(&p->aio_send, NULL);
 		nni_pipe_close(p->pipe);
@@ -402,7 +453,7 @@ surv0_pipe_recv_cb(void *arg)
 	uint32_t    id;
 	nni_aio    *aio;
 
-	if (nni_aio_result(&p->aio_recv) != 0) {
+	if (nni_aio_result(&p->aio_recv) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
@@ -412,16 +463,21 @@ surv0_pipe_recv_cb(void *arg)
 	nni_msg_set_pipe(msg, nni_pipe_id(p->pipe));
 
 	if (nni_msg_len(msg) < 4) {
+		BUMP_STAT(&sock->stat_rx_malformed);
 		nni_msg_free(msg);
 		nni_pipe_close(p->pipe);
 		return;
 	}
 	id = nni_msg_trim_u32(msg);
 	nni_msg_header_append_u32(msg, id);
+	nni_sock_bump_rx(sock->nsock, nni_msg_len(msg));
 
 	nni_mtx_lock(&sock->mtx);
-	if (((ctx = nni_id_get(&sock->surveys, id)) == NULL) ||
-	    (nni_lmq_full(&ctx->recv_lmq))) {
+	if ((ctx = nni_id_get(&sock->surveys, id)) == NULL) {
+		BUMP_STAT(&sock->stat_rx_nomatch);
+		nni_msg_free(msg);
+	} else if (nni_lmq_full(&ctx->recv_lmq)) {
+		BUMP_STAT(&sock->stat_rx_discard);
 		nni_msg_free(msg);
 	} else if ((aio = nni_list_first(&ctx->recv_queue)) != NULL) {
 		nni_list_remove(&ctx->recv_queue, aio);
@@ -437,20 +493,20 @@ surv0_pipe_recv_cb(void *arg)
 	nni_pipe_recv(p->pipe, &p->aio_recv);
 }
 
-static int
+static nng_err
 surv0_ctx_set_survey_time(
     void *arg, const void *buf, size_t sz, nni_opt_type t)
 {
 	surv0_ctx   *ctx = arg;
 	nng_duration expire;
-	int          rv;
-	if ((rv = nni_copyin_ms(&expire, buf, sz, t)) == 0) {
+	nng_err      rv;
+	if ((rv = nni_copyin_ms(&expire, buf, sz, t)) == NNG_OK) {
 		nni_atomic_set(&ctx->survey_time, expire);
 	}
 	return (rv);
 }
 
-static int
+static nng_err
 surv0_ctx_get_survey_time(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	surv0_ctx *ctx = arg;
@@ -458,21 +514,21 @@ surv0_ctx_get_survey_time(void *arg, void *buf, size_t *szp, nni_opt_type t)
 	    nni_copyout_ms(nni_atomic_get(&ctx->survey_time), buf, szp, t));
 }
 
-static int
+static nng_err
 surv0_sock_set_max_ttl(void *arg, const void *buf, size_t sz, nni_opt_type t)
 {
 	surv0_sock *s = arg;
 	return (nni_copyin_int(&s->ttl, buf, sz, 1, NNI_MAX_MAX_TTL, t));
 }
 
-static int
+static nng_err
 surv0_sock_get_max_ttl(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	surv0_sock *s = arg;
 	return (nni_copyout_int(s->ttl, buf, szp, t));
 }
 
-static int
+static nng_err
 surv0_sock_set_survey_time(
     void *arg, const void *buf, size_t sz, nni_opt_type t)
 {
@@ -480,37 +536,27 @@ surv0_sock_set_survey_time(
 	return (surv0_ctx_set_survey_time(&s->ctx, buf, sz, t));
 }
 
-static int
+static nng_err
 surv0_sock_get_survey_time(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	surv0_sock *s = arg;
 	return (surv0_ctx_get_survey_time(&s->ctx, buf, szp, t));
 }
 
-static int
-surv0_sock_get_send_fd(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static nng_err
+surv0_sock_get_send_fd(void *arg, int *fdp)
 {
 	surv0_sock *sock = arg;
-	int         rv;
-	int         fd;
 
-	if ((rv = nni_pollable_getfd(&sock->writable, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
+	return (nni_pollable_getfd(&sock->writable, fdp));
 }
 
-static int
-surv0_sock_get_recv_fd(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static nng_err
+surv0_sock_get_recv_fd(void *arg, int *fdp)
 {
 	surv0_sock *sock = arg;
-	int         rv;
-	int         fd;
 
-	if ((rv = nni_pollable_getfd(&sock->readable, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
+	return (nni_pollable_getfd(&sock->readable, fdp));
 }
 
 static void
@@ -567,33 +613,26 @@ static nni_option surv0_sock_options[] = {
 	    .o_set  = surv0_sock_set_max_ttl,
 	},
 	{
-	    .o_name = NNG_OPT_RECVFD,
-	    .o_get  = surv0_sock_get_recv_fd,
-	},
-	{
-	    .o_name = NNG_OPT_SENDFD,
-	    .o_get  = surv0_sock_get_send_fd,
-	},
-	{
 	    .o_name = NULL,
 	},
 };
 
 static nni_proto_sock_ops surv0_sock_ops = {
-	.sock_size    = sizeof(surv0_sock),
-	.sock_init    = surv0_sock_init,
-	.sock_fini    = surv0_sock_fini,
-	.sock_open    = surv0_sock_open,
-	.sock_close   = surv0_sock_close,
-	.sock_send    = surv0_sock_send,
-	.sock_recv    = surv0_sock_recv,
-	.sock_options = surv0_sock_options,
+	.sock_size         = sizeof(surv0_sock),
+	.sock_init         = surv0_sock_init,
+	.sock_fini         = surv0_sock_fini,
+	.sock_open         = surv0_sock_open,
+	.sock_close        = surv0_sock_close,
+	.sock_send         = surv0_sock_send,
+	.sock_recv         = surv0_sock_recv,
+	.sock_send_poll_fd = surv0_sock_get_send_fd,
+	.sock_recv_poll_fd = surv0_sock_get_recv_fd,
+	.sock_options      = surv0_sock_options,
 };
 
 static nni_proto surv0_proto = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
-	.proto_self     = { NNG_SURVEYOR0_SELF, NNG_SURVEYOR0_SELF_NAME },
-	.proto_peer     = { NNG_SURVEYOR0_PEER, NNG_SURVEYOR0_PEER_NAME },
+	.proto_self     = { SURVEYOR0_SELF, SURVEYOR0_SELF_NAME },
+	.proto_peer     = { SURVEYOR0_PEER, SURVEYOR0_PEER_NAME },
 	.proto_flags    = NNI_PROTO_FLAG_SNDRCV,
 	.proto_sock_ops = &surv0_sock_ops,
 	.proto_pipe_ops = &surv0_pipe_ops,

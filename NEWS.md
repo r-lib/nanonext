@@ -1,5 +1,11 @@
 # nanonext (development version)
 
+#### Breaking changes
+
+* Requires R >= 4.2. On Windows, only 64-bit UCRT builds (Rtools42 or newer) are supported.
+* Bundles NNG 2.1.0, and a system 'libnng' is used only if it is version 2.1.0 or newer.
+* A system 'libmbedtls' is used only if it is version 3.6 and provides the SSL cookie module, which NNG 2.1 requires. The bundled Mbed TLS now includes this module.
+
 #### Updates
 
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.

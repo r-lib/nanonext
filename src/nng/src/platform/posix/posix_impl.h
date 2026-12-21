@@ -1,5 +1,5 @@
 //
-// Copyright 2021 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -26,7 +26,9 @@
 #define NNG_PLATFORM_POSIX_SOCKADDR
 #define NNG_PLATFORM_POSIX_UDP
 
-#include "platform/posix/posix_config.h"
+#include "../../core/defs.h"
+
+#include "posix_config.h"
 #endif
 
 #ifdef NNG_PLATFORM_POSIX_SOCKADDR
@@ -48,38 +50,17 @@ struct nni_plat_mtx {
 	pthread_mutex_t mtx;
 };
 
-#define NNI_MTX_INITIALIZER               \
-	{                                 \
-		PTHREAD_MUTEX_INITIALIZER \
-	}
-
-struct nni_rwlock {
-	pthread_rwlock_t rwl;
-};
-
-#define NNI_RWLOCK_INITIALIZER             \
-	{                                  \
-		PTHREAD_RWLOCK_INITIALIZER \
-	}
+#define NNI_MTX_INITIALIZER { PTHREAD_MUTEX_INITIALIZER }
 
 struct nni_plat_cv {
-	pthread_cond_t cv;
-	nni_plat_mtx  *mtx;
+	pthread_cond_t   cv;
+	pthread_mutex_t *mtx;
 };
-
-#define NNI_CV_INITIALIZER(mxp)                            \
-	{                                                  \
-		.mtx = mxp, .cv = PTHREAD_COND_INITIALIZER \
-	}
 
 struct nni_plat_thr {
 	pthread_t tid;
 	void (*func)(void *);
 	void *arg;
-};
-
-struct nni_plat_flock {
-	int fd;
 };
 
 #define NNG_PLATFORM_DIR_SEP "/"
@@ -132,9 +113,9 @@ struct nni_atomic_ptr {
 
 #endif
 
-extern int  nni_posix_pollq_sysinit(void);
+extern int  nni_posix_pollq_sysinit(nng_init_params *);
 extern void nni_posix_pollq_sysfini(void);
-extern int  nni_posix_resolv_sysinit(void);
+extern int  nni_posix_resolv_sysinit(nng_init_params *);
 extern void nni_posix_resolv_sysfini(void);
 
 #endif

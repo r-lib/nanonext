@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,10 +8,20 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdlib.h>
+#include "../../../core/aio.h"
+#include "../../../core/defs.h"
+#include "../../../core/list.h"
+#include "../../../core/message.h"
+#include "../../../core/pipe.h"
+#include "../../../core/pollable.h"
+#include "../../../core/protocol.h"
+#include "../../../core/socket.h"
 
-#include "core/nng_impl.h"
-#include "nng/protocol/pipeline0/pull.h"
+#ifdef NNG_ENABLE_STATS
+#define BUMP_STAT(x) nni_stat_inc(x, 1)
+#else
+#define BUMP_STAT(x)
+#endif
 
 #ifndef NNI_PROTO_PULL_V0
 #define NNI_PROTO_PULL_V0 NNI_PROTO(5, 1)
@@ -27,11 +37,16 @@ typedef struct pull0_sock pull0_sock;
 static void pull0_recv_cb(void *);
 
 struct pull0_sock {
+	nni_sock    *nsock;
 	bool         raw;
 	nni_list     pl;
 	nni_list     rq;
 	nni_mtx      m;
 	nni_pollable readable;
+#ifdef NNG_ENABLE_STATS
+	nni_stat_item stat_rx_direct;
+	nni_stat_item stat_rx_queued;
+#endif
 };
 
 struct pull0_pipe {
@@ -47,12 +62,25 @@ static void
 pull0_sock_init(void *arg, nni_sock *sock)
 {
 	pull0_sock *s = arg;
-	NNI_ARG_UNUSED(sock);
+
+	s->nsock = sock;
 
 	nni_aio_list_init(&s->rq);
 	NNI_LIST_INIT(&s->pl, pull0_pipe, node);
 	nni_mtx_init(&s->m);
 	nni_pollable_init(&s->readable);
+#ifdef NNG_ENABLE_STATS
+	NNI_STAT_LOCK(rx_direct_info, "rx_direct",
+	    "messages delivered to a waiting receiver", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(&s->stat_rx_direct, &rx_direct_info, &s->m);
+	nni_sock_add_stat(sock, &s->stat_rx_direct);
+	NNI_STAT_LOCK(rx_queued_info, "rx_queued",
+	    "messages held on a pipe awaiting a receiver", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init_lock(&s->stat_rx_queued, &rx_queued_info, &s->m);
+	nni_sock_add_stat(sock, &s->stat_rx_queued);
+#endif
 }
 
 static void
@@ -138,7 +166,7 @@ pull0_recv_cb(void *arg)
 	nni_aio    *as;
 	nni_msg    *m;
 
-	if (nni_aio_result(ap) != 0) {
+	if (nni_aio_result(ap) != NNG_OK) {
 		nni_pipe_close(p->p);
 		return;
 	}
@@ -146,6 +174,7 @@ pull0_recv_cb(void *arg)
 	m = nni_aio_get_msg(ap);
 	nni_aio_set_msg(ap, NULL);
 	nni_msg_set_pipe(m, nni_pipe_id(p->p));
+	nni_sock_bump_rx(s->nsock, nni_msg_len(m));
 
 	nni_mtx_lock(&s->m);
 	if (p->closed) {
@@ -154,6 +183,7 @@ pull0_recv_cb(void *arg)
 		return;
 	}
 	if (nni_list_empty(&s->rq)) {
+		BUMP_STAT(&s->stat_rx_queued);
 		nni_list_append(&s->pl, p);
 		if (nni_list_first(&s->pl) == p) {
 			nni_pollable_raise(&s->readable);
@@ -163,11 +193,11 @@ pull0_recv_cb(void *arg)
 		return;
 	}
 	nni_pipe_recv(p->p, ap);
+	BUMP_STAT(&s->stat_rx_direct);
 	as = nni_list_first(&s->rq);
 	nni_aio_list_remove(as);
 	nni_mtx_unlock(&s->m);
-	nni_aio_set_msg(as, m);
-	nni_aio_finish_sync(as, 0, nni_msg_len(m));
+	nni_aio_finish_msg_sync(as, m);
 }
 
 static void
@@ -197,7 +227,7 @@ pull0_sock_send(void *arg, nni_aio *aio)
 }
 
 static void
-pull0_cancel(nni_aio *aio, void *arg, int rv)
+pull0_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	pull0_sock *s = arg;
 	nni_mtx_lock(&s->m);
@@ -214,17 +244,11 @@ pull0_sock_recv(void *arg, nni_aio *aio)
 	pull0_sock *s = arg;
 	pull0_pipe *p;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
-
 	nni_mtx_lock(&s->m);
 	if ((p = nni_list_first(&s->pl)) == NULL) {
 
-		int rv;
-		if ((rv = nni_aio_schedule(aio, pull0_cancel, s)) != 0) {
+		if (!nni_aio_start(aio, pull0_cancel, s)) {
 			nni_mtx_unlock(&s->m);
-			nni_aio_finish_error(aio, rv);
 			return;
 		}
 
@@ -243,24 +267,15 @@ pull0_sock_recv(void *arg, nni_aio *aio)
 	nni_mtx_unlock(&s->m);
 }
 
-static int
-pull0_sock_get_recv_fd(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static nng_err
+pull0_sock_get_recv_fd(void *arg, int *fdp)
 {
 	pull0_sock *s = arg;
-	int         rv;
-	int         fd;
 
-	if ((rv = nni_pollable_getfd(&s->readable, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
+	return (nni_pollable_getfd(&s->readable, fdp));
 }
 
 static nni_option pull0_sock_options[] = {
-	{
-	    .o_name = NNG_OPT_RECVFD,
-	    .o_get  = pull0_sock_get_recv_fd,
-	},
 	{
 	    .o_name = NULL,
 	},
@@ -276,18 +291,18 @@ static nni_proto_pipe_ops pull0_pipe_ops = {
 };
 
 static nni_proto_sock_ops pull0_sock_ops = {
-	.sock_size    = sizeof(pull0_sock),
-	.sock_init    = pull0_sock_init,
-	.sock_fini    = pull0_sock_fini,
-	.sock_open    = pull0_sock_open,
-	.sock_close   = pull0_sock_close,
-	.sock_send    = pull0_sock_send,
-	.sock_recv    = pull0_sock_recv,
-	.sock_options = pull0_sock_options,
+	.sock_size         = sizeof(pull0_sock),
+	.sock_init         = pull0_sock_init,
+	.sock_fini         = pull0_sock_fini,
+	.sock_open         = pull0_sock_open,
+	.sock_close        = pull0_sock_close,
+	.sock_send         = pull0_sock_send,
+	.sock_recv         = pull0_sock_recv,
+	.sock_recv_poll_fd = pull0_sock_get_recv_fd,
+	.sock_options      = pull0_sock_options,
 };
 
 static nni_proto pull0_proto = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
 	.proto_self     = { NNI_PROTO_PULL_V0, "pull" },
 	.proto_peer     = { NNI_PROTO_PUSH_V0, "push" },
 	.proto_flags    = NNI_PROTO_FLAG_RCV,
@@ -296,7 +311,6 @@ static nni_proto pull0_proto = {
 };
 
 static nni_proto pull0_proto_raw = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
 	.proto_self     = { NNI_PROTO_PULL_V0, "pull" },
 	.proto_peer     = { NNI_PROTO_PUSH_V0, "push" },
 	.proto_flags    = NNI_PROTO_FLAG_RCV | NNI_PROTO_FLAG_RAW,

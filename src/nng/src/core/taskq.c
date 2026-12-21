@@ -8,7 +8,9 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "taskq.h"
+#include "defs.h"
+#include "thread.h"
 
 typedef struct nni_taskq_thr nni_taskq_thr;
 struct nni_taskq_thr {
@@ -58,6 +60,7 @@ nni_taskq_thread(void *self)
 			continue;
 		}
 
+		nni_cv_wake(&tq->tq_wait_cv);
 		if (!tq->tq_run) {
 			break;
 		}
@@ -126,6 +129,19 @@ nni_taskq_fini(nni_taskq *tq)
 	NNI_FREE_STRUCT(tq);
 }
 
+bool
+nni_taskq_drain(nni_taskq *tq)
+{
+	bool result = false;
+	nni_mtx_lock(&tq->tq_mtx);
+	while (!nni_list_empty(&tq->tq_tasks)) {
+		result = true;
+		nni_cv_wait(&tq->tq_wait_cv);
+	}
+	nni_mtx_unlock(&tq->tq_mtx);
+	return (result);
+}
+
 void
 nni_task_exec(nni_task *task)
 {
@@ -135,13 +151,13 @@ nni_task_exec(nni_task *task)
 	} else {
 		task->task_busy++;
 	}
-	nni_mtx_unlock(&task->task_mtx);
 
 	if (task->task_cb != NULL) {
+		nni_mtx_unlock(&task->task_mtx);
 		task->task_cb(task->task_arg);
+		nni_mtx_lock(&task->task_mtx);
 	}
 
-	nni_mtx_lock(&task->task_mtx);
 	task->task_busy--;
 	if (task->task_busy == 0) {
 		nni_cv_wake(&task->task_cv);
@@ -181,19 +197,6 @@ nni_task_prep(nni_task *task)
 	nni_mtx_unlock(&task->task_mtx);
 }
 
-void
-nni_task_abort(nni_task *task)
-{
-	nni_mtx_lock(&task->task_mtx);
-	if (task->task_prep) {
-		task->task_prep = false;
-		task->task_busy--;
-		if (task->task_busy == 0) {
-			nni_cv_wake(&task->task_cv);
-		}
-	}
-	nni_mtx_unlock(&task->task_mtx);
-}
 void
 nni_task_wait(nni_task *task)
 {
@@ -240,24 +243,13 @@ nni_task_fini(nni_task *task)
 }
 
 int
-nni_taskq_sys_init(void)
+nni_taskq_sys_init(nng_init_params *params)
 {
-	int num_thr;
-	int max_thr;
+	int16_t num_thr;
+	int16_t max_thr;
 
-#ifndef NNG_NUM_TASKQ_THREADS
-#define NNG_NUM_TASKQ_THREADS (nni_plat_ncpu() * 2)
-#endif
-
-#ifndef NNG_MAX_TASKQ_THREADS
-#define NNG_MAX_TASKQ_THREADS 16
-#endif
-
-	max_thr = (int) nni_init_get_param(
-	    NNG_INIT_MAX_TASK_THREADS, NNG_MAX_TASKQ_THREADS);
-
-	num_thr = (int) nni_init_get_param(
-	    NNG_INIT_NUM_TASK_THREADS, NNG_NUM_TASKQ_THREADS);
+	max_thr = params->max_task_threads;
+	num_thr = params->num_task_threads;
 
 	if ((max_thr > 0) && (num_thr > max_thr)) {
 		num_thr = max_thr;
@@ -265,9 +257,15 @@ nni_taskq_sys_init(void)
 	if (num_thr < 2) {
 		num_thr = 2;
 	}
-	nni_init_set_effective(NNG_INIT_NUM_TASK_THREADS, num_thr);
+	params->num_task_threads = num_thr;
 
-	return (nni_taskq_init(&nni_taskq_systq, num_thr));
+	return (nni_taskq_init(&nni_taskq_systq, (int) num_thr));
+}
+
+bool
+nni_taskq_sys_drain(void)
+{
+	return (nni_taskq_drain(nni_taskq_systq));
 }
 
 void

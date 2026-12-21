@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,18 +8,36 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdio.h>
+#include "../../../core/aio.h"
+#include "../../../core/defs.h"
+#include "../../../core/message.h"
+#include "../../../core/msgqueue.h"
+#include "../../../core/pipe.h"
+#include "../../../core/protocol.h"
+#include "../../../core/socket.h"
 
-#include "core/nng_impl.h"
-#include "nng/protocol/reqrep0/req.h"
+#ifdef NNG_ENABLE_STATS
+#define BUMP_STAT(x) nni_stat_inc(x, 1)
+#else
+#define BUMP_STAT(x)
+#endif
+
+#define REQ0_SELF 0x30
+#define REQ0_PEER 0x31
+#define REQ0_SELF_NAME "req"
+#define REQ0_PEER_NAME "rep"
 
 typedef struct xreq0_pipe xreq0_pipe;
 typedef struct xreq0_sock xreq0_sock;
 
 struct xreq0_sock {
+	nni_sock      *nsock;
 	nni_msgq      *uwq;
 	nni_msgq      *urq;
 	nni_atomic_int ttl;
+#ifdef NNG_ENABLE_STATS
+	nni_stat_item stat_rx_malformed;
+#endif
 };
 
 struct xreq0_pipe {
@@ -42,10 +60,19 @@ xreq0_sock_init(void *arg, nni_sock *sock)
 {
 	xreq0_sock *s = arg;
 
+	s->nsock = sock;
+
 	nni_atomic_init(&s->ttl);
 	nni_atomic_set(&s->ttl, 8);
 	s->uwq = nni_sock_sendq(sock);
 	s->urq = nni_sock_recvq(sock);
+#ifdef NNG_ENABLE_STATS
+	NNI_STAT_ATOMIC(rx_malformed_info, "rx_malformed",
+	    "malformed messages received", NNG_STAT_COUNTER,
+	    NNG_UNIT_MESSAGES);
+	nni_stat_init(&s->stat_rx_malformed, &rx_malformed_info);
+	nni_sock_add_stat(sock, &s->stat_rx_malformed);
+#endif
 }
 
 static void
@@ -109,10 +136,10 @@ xreq0_pipe_start(void *arg)
 	xreq0_pipe *p = arg;
 	xreq0_sock *s = p->req;
 
-	if (nni_pipe_peer(p->pipe) != NNG_REQ0_PEER) {
+	if (nni_pipe_peer(p->pipe) != REQ0_PEER) {
 		nng_log_warn("NNG-PEER-MISMATCH",
 		    "Peer protocol mismatch: %d != %d, rejected.",
-		    nni_pipe_peer(p->pipe), NNG_REQ0_PEER);
+		    nni_pipe_peer(p->pipe), REQ0_PEER);
 		return (NNG_EPROTO);
 	}
 
@@ -137,7 +164,7 @@ xreq0_getq_cb(void *arg)
 {
 	xreq0_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_getq) != 0) {
+	if (nni_aio_result(&p->aio_getq) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
@@ -153,7 +180,7 @@ xreq0_send_cb(void *arg)
 {
 	xreq0_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_send) != 0) {
+	if (nni_aio_result(&p->aio_send) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_send));
 		nni_aio_set_msg(&p->aio_send, NULL);
 		nni_pipe_close(p->pipe);
@@ -168,7 +195,7 @@ xreq0_putq_cb(void *arg)
 {
 	xreq0_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_putq) != 0) {
+	if (nni_aio_result(&p->aio_putq) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_putq));
 		nni_aio_set_msg(&p->aio_putq, NULL);
 		nni_pipe_close(p->pipe);
@@ -187,7 +214,7 @@ xreq0_recv_cb(void *arg)
 	nni_msg    *msg;
 	bool        end;
 
-	if (nni_aio_result(&p->aio_recv) != 0) {
+	if (nni_aio_result(&p->aio_recv) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
@@ -201,6 +228,7 @@ xreq0_recv_cb(void *arg)
 		uint8_t *body;
 
 		if (nni_msg_len(msg) < 4) {
+			BUMP_STAT(&sock->stat_rx_malformed);
 			nni_msg_free(msg);
 			nni_pipe_close(p->pipe);
 			return;
@@ -215,6 +243,7 @@ xreq0_recv_cb(void *arg)
 		}
 		nni_msg_trim(msg, sizeof(uint32_t));
 	}
+	nni_sock_bump_rx(sock->nsock, nni_msg_len(msg));
 	nni_aio_set_msg(&p->aio_putq, msg);
 	nni_msgq_aio_put(sock->urq, &p->aio_putq);
 }
@@ -223,6 +252,8 @@ static void
 xreq0_sock_send(void *arg, nni_aio *aio)
 {
 	xreq0_sock *s = arg;
+
+	nni_sock_bump_tx(s->nsock, nni_msg_len(nni_aio_get_msg(aio)));
 
 	nni_msgq_aio_put(s->uwq, aio);
 }
@@ -235,19 +266,20 @@ xreq0_sock_recv(void *arg, nni_aio *aio)
 	nni_msgq_aio_get(s->urq, aio);
 }
 
-static int
+static nng_err
 xreq0_sock_set_max_ttl(void *arg, const void *buf, size_t sz, nni_opt_type t)
 {
 	xreq0_sock *s = arg;
 	int         ttl;
-	int         rv;
-	if ((rv = nni_copyin_int(&ttl, buf, sz, 1, NNI_MAX_MAX_TTL, t)) == 0) {
+	nng_err     rv;
+	if ((rv = nni_copyin_int(&ttl, buf, sz, 1, NNI_MAX_MAX_TTL, t)) ==
+	    NNG_OK) {
 		nni_atomic_set(&s->ttl, ttl);
 	}
 	return (rv);
 }
 
-static int
+static nng_err
 xreq0_sock_get_max_ttl(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	xreq0_sock *s = arg;
@@ -286,9 +318,8 @@ static nni_proto_sock_ops xreq0_sock_ops = {
 };
 
 static nni_proto xreq0_proto = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
-	.proto_self     = { NNG_REQ0_SELF, NNG_REQ0_SELF_NAME },
-	.proto_peer     = { NNG_REQ0_PEER, NNG_REQ0_PEER_NAME },
+	.proto_self     = { REQ0_SELF, REQ0_SELF_NAME },
+	.proto_peer     = { REQ0_PEER, REQ0_PEER_NAME },
 	.proto_flags    = NNI_PROTO_FLAG_SNDRCV | NNI_PROTO_FLAG_RAW,
 	.proto_sock_ops = &xreq0_sock_ops,
 	.proto_pipe_ops = &xreq0_pipe_ops,

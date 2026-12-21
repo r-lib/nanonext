@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -12,37 +12,29 @@
 #ifndef PLATFORM_POSIX_TCP_H
 #define PLATFORM_POSIX_TCP_H
 
-#include "core/nng_impl.h"
+#include "../../core/defs.h"
+#include "../../core/reap.h"
+#include "../../core/stream.h"
 
-#include "platform/posix/posix_aio.h"
+#include "posix_aio.h"
 
 struct nni_tcp_conn {
 	nng_stream      stream;
-	nni_posix_pfd * pfd;
+	nni_posix_pfd   pfd;
 	nni_list        readq;
 	nni_list        writeq;
 	bool            closed;
 	nni_mtx         mtx;
-	nni_aio *       dial_aio;
+	nni_aio        *dial_aio;
 	nni_tcp_dialer *dialer;
 	nni_reap_node   reap;
+	nng_sockaddr    peer;
+	nng_sockaddr    self;
 };
 
-struct nni_tcp_dialer {
-	nni_list                connq;
-	bool                    closed;
-	bool                    nodelay;
-	bool                    keepalive;
-	struct sockaddr_storage src;
-	size_t                  srclen;
-	nni_mtx                 mtx;
-	nni_atomic_u64          ref;
-	nni_atomic_bool         fini;
-};
-
-extern int  nni_posix_tcp_alloc(nni_tcp_conn **, nni_tcp_dialer *);
-extern void nni_posix_tcp_init(nni_tcp_conn *, nni_posix_pfd *);
+extern int  nni_posix_tcp_alloc(nni_tcp_conn **, nni_tcp_dialer *, int);
 extern void nni_posix_tcp_start(nni_tcp_conn *, int, int);
 extern void nni_posix_tcp_dialer_rele(nni_tcp_dialer *);
+extern void nni_posix_tcp_dial_cb(void *, unsigned);
 
 #endif

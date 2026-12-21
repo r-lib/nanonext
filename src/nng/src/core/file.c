@@ -1,5 +1,5 @@
 //
-// Copyright 2018 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,7 +8,9 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "file.h"
+#include "defs.h"
+#include "platform.h"
 
 int
 nni_file_put(const char *name, const void *data, size_t sz)
@@ -50,7 +52,7 @@ nni_file_is_dir(const char *name)
 
 struct walkdata {
 	nni_file_walker fn;
-	void *          arg;
+	void           *arg;
 };
 
 static int
@@ -126,32 +128,4 @@ const char *
 nni_file_basename(const char *path)
 {
 	return (nni_plat_file_basename(path));
-}
-
-struct nni_file_lockh {
-	nni_plat_flock lk;
-};
-
-int
-nni_file_lock(const char *path, nni_file_lockh **hp)
-{
-	nni_file_lockh *h;
-	int             rv;
-	if ((h = NNI_ALLOC_STRUCT(h)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	rv = nni_plat_file_lock(path, &h->lk);
-	if (rv != 0) {
-		NNI_FREE_STRUCT(h);
-		return (rv);
-	}
-	*hp = h;
-	return (0);
-}
-
-void
-nni_file_unlock(nni_file_lockh *h)
-{
-	nni_plat_file_unlock(&h->lk);
-	NNI_FREE_STRUCT(h);
 }

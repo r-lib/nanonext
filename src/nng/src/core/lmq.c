@@ -7,20 +7,22 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "nng_impl.h"
+#include "lmq.h"
+#include "defs.h"
+#include "message.h"
 
 void
 nni_lmq_init(nni_lmq *lmq, size_t cap)
 {
-	lmq->lmq_len = 0;
-	lmq->lmq_get = 0;
-	lmq->lmq_put = 0;
+	lmq->lmq_len   = 0;
+	lmq->lmq_get   = 0;
+	lmq->lmq_put   = 0;
 	lmq->lmq_alloc = 0;
-	lmq->lmq_mask = 0;
-	lmq->lmq_msgs = NULL;
-	lmq->lmq_msgs = lmq->lmq_buf;
-	lmq->lmq_cap = 2;
-	lmq->lmq_mask = 0x1;
+	lmq->lmq_mask  = 0;
+	lmq->lmq_msgs  = NULL;
+	lmq->lmq_msgs  = lmq->lmq_buf;
+	lmq->lmq_cap   = 2;
+	lmq->lmq_mask  = 0x1;
 	if (cap > 2) {
 		(void) nni_lmq_resize(lmq, cap);
 	} else {

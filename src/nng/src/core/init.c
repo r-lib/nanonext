@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,165 +8,191 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
-#include "nng/nng.h"
+#include "alloc.h"
+#include "defs.h"
+#include "nng_impl.h"
+#include "platform.h"
+#include "socket.h"
 
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 extern int  nni_tls_sys_init(void);
 extern void nni_tls_sys_fini(void);
 
-static bool nni_inited = false;
-
-static int
-nni_init_helper(void)
-{
-	int rv;
-
-#ifdef NNG_TEST_LIB
-	static bool cleanup = false;
-	if (!cleanup) {
-		atexit(nng_fini);
-		cleanup = true;
-	}
+#ifndef NNG_NUM_EXPIRE_THREADS
+#define NNG_NUM_EXPIRE_THREADS (nni_plat_ncpu())
 #endif
 
-	if (((rv = nni_taskq_sys_init()) != 0) ||
-	    ((rv = nni_reap_sys_init()) != 0) ||
-	    ((rv = nni_aio_sys_init()) != 0) ||
-	    ((rv = nni_tls_sys_init()) != 0)) {
-		nni_fini();
-		return (rv);
+#ifndef NNG_NUM_TASKQ_THREADS
+#define NNG_NUM_TASKQ_THREADS (nni_plat_ncpu() * 2)
+#endif
+
+#ifndef NNG_NUM_POLLER_THREADS
+#define NNG_NUM_POLLER_THREADS (nni_plat_ncpu())
+#endif
+
+#ifndef NNG_MAX_POLLER_THREADS
+#define NNG_MAX_POLLER_THREADS 8
+#endif
+
+#ifndef NNG_RESOLV_CONCURRENCY
+#define NNG_RESOLV_CONCURRENCY 1
+#endif
+
+#ifndef NNG_MAX_TASKQ_THREADS
+#define NNG_MAX_TASKQ_THREADS 16
+#endif
+
+#ifndef NNG_MAX_EXPIRE_THREADS
+#define NNG_MAX_EXPIRE_THREADS 8
+#endif
+
+static nng_init_params init_params;
+static bool            init_called;
+
+unsigned int    init_count;
+nni_atomic_flag init_busy;
+
+nng_err
+nng_init(const nng_init_params *params)
+{
+	nng_init_params zero = { 0 };
+	nng_err         rv;
+
+	while (nni_atomic_flag_test_and_set(&init_busy)) {
+		continue;
+	}
+	if (init_count > 0) {
+		if (params != NULL) {
+			nni_atomic_flag_reset(&init_busy);
+			return (NNG_EBUSY);
+		}
+		init_count++;
+		nni_atomic_flag_reset(&init_busy);
+		return (0);
+	}
+	if (params == NULL) {
+		params = &zero;
+	}
+	if (((params->malloc_fn != NULL) || (params->calloc_fn != NULL) ||
+	        (params->free_fn != NULL)) &&
+	    !((params->malloc_fn != NULL) && (params->calloc_fn != NULL) &&
+	        (params->free_fn != NULL))) {
+		nni_atomic_flag_reset(&init_busy);
+		return (NNG_EINVAL);
+	}
+	init_params.malloc_fn =
+	    params->malloc_fn ? params->malloc_fn : nni_malloc_fn;
+	init_params.calloc_fn =
+	    params->calloc_fn ? params->calloc_fn : nni_calloc_fn;
+	init_params.free_fn = params->free_fn ? params->free_fn : nni_free_fn;
+	init_params.num_task_threads     = params->num_task_threads
+	    ? params->num_task_threads
+	    : (int16_t) NNG_NUM_TASKQ_THREADS;
+	init_params.max_task_threads     = params->max_task_threads
+	    ? params->max_task_threads
+	    : NNG_MAX_TASKQ_THREADS;
+	init_params.num_expire_threads   = params->num_expire_threads
+	    ? params->num_expire_threads
+	    : (int16_t) NNG_NUM_EXPIRE_THREADS;
+	init_params.max_expire_threads   = params->max_expire_threads
+	    ? params->max_expire_threads
+	    : NNG_MAX_EXPIRE_THREADS;
+	init_params.num_poller_threads   = params->num_poller_threads
+	    ? params->num_poller_threads
+	    : (int16_t) NNG_NUM_POLLER_THREADS;
+	init_params.max_poller_threads   = params->max_poller_threads
+	    ? params->max_poller_threads
+	    : NNG_MAX_POLLER_THREADS;
+	init_params.num_resolver_threads = params->num_resolver_threads
+	    ? params->num_resolver_threads
+	    : NNG_RESOLV_CONCURRENCY;
+
+	if ((rv = nni_alloc_set(init_params.malloc_fn, init_params.calloc_fn,
+	         init_params.free_fn)) != 0) {
+		goto fail;
+	}
+	if ((rv = nni_plat_init(&init_params)) != 0) {
+		goto fail;
+	}
+	if ((rv = nni_taskq_sys_init(&init_params)) != 0) {
+		goto fail_platform;
+	}
+	if ((rv = nni_reap_sys_init()) != 0) {
+		goto fail_taskq;
+	}
+	if ((rv = nni_aio_sys_init(&init_params)) != 0) {
+		goto fail_reap;
+	}
+	if ((rv = nni_tls_sys_init()) != 0) {
+		goto fail_aio;
 	}
 
+	nni_strerror_sys_init();
 	nni_sp_tran_sys_init();
+	init_called = true;
+	init_count  = 1;
 
-	nni_inited = true;
 	nng_log_notice(
 	    "NNG-INIT", "NNG library version %s initialized", nng_version());
+	nni_atomic_flag_reset(&init_busy);
+	return (rv);
 
-	return (0);
-}
-
-int
-nni_init(void)
-{
-	int rv;
-	if ((rv = nni_plat_init(nni_init_helper)) != 0) {
-		nng_log_err("NNG-INIT",
-		    "NNG library initialization failed: %s", nng_strerror(rv));
-	}
+fail_aio:
+	(void) nni_aio_sys_drain();
+	nni_aio_sys_fini();
+fail_reap:
+	(void) nni_reap_sys_drain();
+	nni_reap_sys_fini();
+fail_taskq:
+	(void) nni_taskq_sys_drain();
+	nni_taskq_sys_fini();
+fail_platform:
+	nni_plat_fini();
+fail:
+	nni_atomic_flag_reset(&init_busy);
 	return (rv);
 }
 
-typedef struct nni_init_param {
-	nni_list_node      node;
-	nng_init_parameter param;
-	uint64_t           value;
-#ifdef NNG_TEST_LIB
-	uint64_t effective;
-#endif
-} nni_init_param;
+bool
+nni_init_was_called(void)
+{
+	return (init_called);
+}
 
-static nni_list nni_init_params =
-    NNI_LIST_INITIALIZER(nni_init_params, nni_init_param, node);
+#ifdef NNG_TEST_LIB
+nng_init_params *
+nng_init_get_params(void)
+{
+	return &init_params;
+}
+#endif
 
 void
-nni_init_set_param(nng_init_parameter p, uint64_t value)
+nng_fini(void)
 {
-	if (nni_inited) {
+	while (nni_atomic_flag_test_and_set(&init_busy)) {
+		continue;
+	}
+	init_count--;
+	if (init_count > 0) {
+		nni_atomic_flag_reset(&init_busy);
 		return;
 	}
-	nni_init_param *item;
-	NNI_LIST_FOREACH (&nni_init_params, item) {
-		if (item->param == p) {
-			item->value = value;
-			return;
-		}
-	}
-	if ((item = NNI_ALLOC_STRUCT(item)) != NULL) {
-		item->param = p;
-		item->value = value;
-		nni_list_append(&nni_init_params, item);
-	}
-}
-
-uint64_t
-nni_init_get_param(nng_init_parameter p, uint64_t default_value)
-{
-	nni_init_param *item;
-	NNI_LIST_FOREACH (&nni_init_params, item) {
-		if (item->param == p) {
-			return (item->value);
-		}
-	}
-	return (default_value);
-}
-
-void
-nni_init_set_effective(nng_init_parameter p, uint64_t value)
-{
-#ifdef NNG_TEST_LIB
-	nni_init_param *item;
-	NNI_LIST_FOREACH (&nni_init_params, item) {
-		if (item->param == p) {
-			item->effective = value;
-			return;
-		}
-	}
-	if ((item = NNI_ALLOC_STRUCT(item)) != NULL) {
-		item->param     = p;
-		item->effective = value;
-		nni_list_append(&nni_init_params, item);
-	}
-#else
-	NNI_ARG_UNUSED(p);
-	NNI_ARG_UNUSED(value);
-#endif
-}
-
-#ifdef NNG_TEST_LIB
-uint64_t
-nni_init_get_effective(nng_init_parameter p)
-{
-	nni_init_param *item;
-	NNI_LIST_FOREACH (&nni_init_params, item) {
-		if (item->param == p) {
-			return (item->effective);
-		}
-	}
-	return ((uint64_t) -1);
-}
-#endif
-
-static void
-nni_init_params_fini(void)
-{
-	nni_init_param *item;
-	while ((item = nni_list_first(&nni_init_params)) != NULL) {
-		nni_list_remove(&nni_init_params, item);
-		NNI_FREE_STRUCT(item);
-	}
-}
-
-void
-nni_fini(void)
-{
-	if (!nni_inited) {
-		nni_init_params_fini();
-		return;
-	}
+	nni_sock_closeall();
 	nni_sp_tran_sys_fini();
-	nni_tls_sys_fini();
-	nni_reap_drain();
-	nni_aio_sys_fini();
-	nni_taskq_sys_fini();
-	nni_reap_sys_fini();
-	nni_id_map_sys_fini();
-	nni_init_params_fini();
 
+	while ((nni_aio_sys_drain() || nni_taskq_sys_drain() ||
+	    nni_reap_sys_drain())) {
+		continue;
+	}
+	nni_tls_sys_fini();
+	nni_taskq_sys_fini();
+	nni_aio_sys_fini();
+	nni_id_map_sys_fini();
+	nni_reap_sys_fini();
 	nni_plat_fini();
-	nni_inited = false;
+	nni_strerror_sys_fini();
+	nni_atomic_flag_reset(&init_busy);
 }

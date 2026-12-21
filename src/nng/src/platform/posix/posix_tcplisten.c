@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -8,8 +8,6 @@
 // file was obtained (LICENSE.txt).  A copy of the license may also be
 // found online at https://opensource.org/licenses/MIT.
 //
-
-#include "core/nng_impl.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -28,42 +26,37 @@
 #endif
 
 #ifndef NNG_HAVE_INET6
+#ifdef NNG_HAVE_INET6_BSD
+#define NNG_HAVE_INET6
+#include <netinet6/in6.h>
+#else
 #undef NNG_ENABLE_IPV6
 #endif
+#endif
+
+#include "../../core/aio.h"
+#include "../../core/defs.h"
+#include "../../core/list.h"
+#include "../../core/options.h"
+#include "../../core/platform.h"
+#include "../../core/url.h"
 
 #include "posix_tcp.h"
 
-struct nni_tcp_listener {
-	nni_posix_pfd *pfd;
-	nni_list       acceptq;
-	bool           started;
-	bool           closed;
-	bool           nodelay;
-	bool           keepalive;
-	nni_mtx        mtx;
-};
-
-int
-nni_tcp_listener_init(nni_tcp_listener **lp)
-{
-	nni_tcp_listener *l;
-	if ((l = NNI_ALLOC_STRUCT(l)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-
-	nni_mtx_init(&l->mtx);
-
-	l->pfd     = NULL;
-	l->closed  = false;
-	l->started = false;
-
-	nni_aio_list_init(&l->acceptq);
-	*lp = l;
-	return (0);
-}
+typedef struct tcp_listener {
+	nng_stream_listener ops;
+	nng_sockaddr        sa;
+	nni_posix_pfd       pfd;
+	nni_list            acceptq;
+	bool                started;
+	bool                closed;
+	bool                nodelay;
+	bool                keepalive;
+	nni_mtx             mtx;
+} tcp_listener;
 
 static void
-tcp_listener_doclose(nni_tcp_listener *l)
+tcp_listener_doclose(tcp_listener *l)
 {
 	nni_aio *aio;
 
@@ -73,34 +66,32 @@ tcp_listener_doclose(nni_tcp_listener *l)
 		nni_aio_finish_error(aio, NNG_ECLOSED);
 	}
 
-	if (l->pfd != NULL) {
-		nni_posix_pfd_close(l->pfd);
-	}
+	nni_posix_pfd_close(&l->pfd);
 }
 
 void
-nni_tcp_listener_close(nni_tcp_listener *l)
+tcp_listener_close(void *arg)
 {
+	tcp_listener *l = arg;
 	nni_mtx_lock(&l->mtx);
 	tcp_listener_doclose(l);
 	nni_mtx_unlock(&l->mtx);
 }
 
 static void
-tcp_listener_doaccept(nni_tcp_listener *l)
+tcp_listener_doaccept(tcp_listener *l)
 {
 	nni_aio *aio;
 
 	while ((aio = nni_list_first(&l->acceptq)) != NULL) {
-		int            newfd;
-		int            fd;
-		int            rv;
-		int            nd;
-		int            ka;
-		nni_posix_pfd *pfd;
-		nni_tcp_conn  *c;
+		int           newfd;
+		int           fd;
+		int           rv;
+		int           nd;
+		int           ka;
+		nni_tcp_conn *c;
 
-		fd = nni_posix_pfd_fd(l->pfd);
+		fd = nni_posix_pfd_fd(&l->pfd);
 
 #ifdef NNG_USE_ACCEPT4
 		newfd = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
@@ -118,7 +109,7 @@ tcp_listener_doaccept(nni_tcp_listener *l)
 			case EWOULDBLOCK:
 #endif
 #endif
-				rv = nni_posix_pfd_arm(l->pfd, NNI_POLL_IN);
+				rv = nni_posix_pfd_arm(&l->pfd, NNI_POLL_IN);
 				if (rv != 0) {
 					nni_aio_list_remove(aio);
 					nni_aio_finish_error(aio, rv);
@@ -137,22 +128,12 @@ tcp_listener_doaccept(nni_tcp_listener *l)
 			}
 		}
 
-		if ((rv = nni_posix_tcp_alloc(&c, NULL)) != 0) {
+		if ((rv = nni_posix_tcp_alloc(&c, NULL, newfd)) != 0) {
 			close(newfd);
 			nni_aio_list_remove(aio);
 			nni_aio_finish_error(aio, rv);
 			continue;
 		}
-
-		if ((rv = nni_posix_pfd_init(&pfd, newfd)) != 0) {
-			close(newfd);
-			nng_stream_free(&c->stream);
-			nni_aio_list_remove(aio);
-			nni_aio_finish_error(aio, rv);
-			continue;
-		}
-
-		nni_posix_tcp_init(c, pfd);
 
 		ka = l->keepalive ? 1 : 0;
 		nd = l->nodelay ? 1 : 0;
@@ -164,13 +145,12 @@ tcp_listener_doaccept(nni_tcp_listener *l)
 }
 
 static void
-tcp_listener_cb(nni_posix_pfd *pfd, unsigned events, void *arg)
+tcp_listener_cb(void *arg, unsigned events)
 {
-	nni_tcp_listener *l = arg;
-	NNI_ARG_UNUSED(pfd);
+	tcp_listener *l = arg;
 
 	nni_mtx_lock(&l->mtx);
-	if ((events & NNI_POLL_INVAL) != 0) {
+	if (((events & NNI_POLL_INVAL) != 0) || (l->closed)) {
 		tcp_listener_doclose(l);
 		nni_mtx_unlock(&l->mtx);
 		return;
@@ -181,9 +161,9 @@ tcp_listener_cb(nni_posix_pfd *pfd, unsigned events, void *arg)
 }
 
 static void
-tcp_listener_cancel(nni_aio *aio, void *arg, int rv)
+tcp_listener_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
-	nni_tcp_listener *l = arg;
+	tcp_listener *l = arg;
 
 	NNI_ASSERT(rv != 0);
 	nni_mtx_lock(&l->mtx);
@@ -194,16 +174,16 @@ tcp_listener_cancel(nni_aio *aio, void *arg, int rv)
 	nni_mtx_unlock(&l->mtx);
 }
 
-int
-nni_tcp_listener_listen(nni_tcp_listener *l, const nni_sockaddr *sa)
+static nng_err
+tcp_listener_listen(void *arg)
 {
+	tcp_listener           *l = arg;
 	socklen_t               len;
 	struct sockaddr_storage ss;
-	int                     rv;
+	nng_err                 rv;
 	int                     fd;
-	nni_posix_pfd          *pfd;
 
-	if (((len = (socklen_t) nni_posix_nn2sockaddr(&ss, sa)) == 0) ||
+	if (((len = (socklen_t) nni_posix_nn2sockaddr(&ss, &l->sa)) == 0) ||
 #ifdef NNG_ENABLE_IPV6
 	    ((ss.ss_family != AF_INET) && (ss.ss_family != AF_INET6))
 #else
@@ -228,12 +208,6 @@ nni_tcp_listener_listen(nni_tcp_listener *l, const nni_sockaddr *sa)
 		return (nni_plat_errno(errno));
 	}
 
-	if ((rv = nni_posix_pfd_init(&pfd, fd)) != 0) {
-		nni_mtx_unlock(&l->mtx);
-		(void) close(fd);
-		return (rv);
-	}
-
 #if defined(SO_REUSEADDR) && !defined(NNG_PLATFORM_WSL)
 	{
 		int on = 1;
@@ -244,52 +218,54 @@ nni_tcp_listener_listen(nni_tcp_listener *l, const nni_sockaddr *sa)
 
 	if (bind(fd, (struct sockaddr *) &ss, len) < 0) {
 		rv = nni_plat_errno(errno);
+		(void) close(fd);
 		nni_mtx_unlock(&l->mtx);
-		nni_posix_pfd_fini(pfd);
 		return (rv);
 	}
 
 	if (listen(fd, 128) != 0) {
 		rv = nni_plat_errno(errno);
+		(void) close(fd);
 		nni_mtx_unlock(&l->mtx);
-		nni_posix_pfd_fini(pfd);
 		return (rv);
 	}
 
-	nni_posix_pfd_set_cb(pfd, tcp_listener_cb, l);
+	nni_posix_pfd_init(&l->pfd, fd, tcp_listener_cb, l);
 
-	l->pfd     = pfd;
 	l->started = true;
 	nni_mtx_unlock(&l->mtx);
 
-	return (0);
+	return (NNG_OK);
 }
 
-void
-nni_tcp_listener_fini(nni_tcp_listener *l)
+static void
+tcp_listener_stop(void *arg)
 {
-	nni_posix_pfd *pfd;
-
+	tcp_listener *l = arg;
 	nni_mtx_lock(&l->mtx);
 	tcp_listener_doclose(l);
-	pfd = l->pfd;
 	nni_mtx_unlock(&l->mtx);
 
-	if (pfd != NULL) {
-		nni_posix_pfd_fini(pfd);
-	}
+	nni_posix_pfd_stop(&l->pfd);
+}
+
+static void
+tcp_listener_free(void *arg)
+{
+	tcp_listener *l = arg;
+
+	tcp_listener_stop(l);
+	nni_posix_pfd_fini(&l->pfd);
 	nni_mtx_fini(&l->mtx);
 	NNI_FREE_STRUCT(l);
 }
 
-void
-nni_tcp_listener_accept(nni_tcp_listener *l, nni_aio *aio)
+static void
+tcp_listener_accept(void *arg, nni_aio *aio)
 {
-	int rv;
+	tcp_listener *l = arg;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 	nni_mtx_lock(&l->mtx);
 
 	if (!l->started) {
@@ -302,9 +278,8 @@ nni_tcp_listener_accept(nni_tcp_listener *l, nni_aio *aio)
 		nni_aio_finish_error(aio, NNG_ECLOSED);
 		return;
 	}
-	if ((rv = nni_aio_schedule(aio, tcp_listener_cancel, l)) != 0) {
+	if (!nni_aio_start(aio, tcp_listener_cancel, l)) {
 		nni_mtx_unlock(&l->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	nni_aio_list_append(&l->acceptq, aio);
@@ -314,84 +289,153 @@ nni_tcp_listener_accept(nni_tcp_listener *l, nni_aio *aio)
 	nni_mtx_unlock(&l->mtx);
 }
 
-static int
-tcp_listener_get_locaddr(void *arg, void *buf, size_t *szp, nni_type t)
-{
-	nni_tcp_listener *l = arg;
-	nng_sockaddr      sa;
-	nni_mtx_lock(&l->mtx);
-	if (l->started) {
-		struct sockaddr_storage ss;
-		socklen_t               len = sizeof(ss);
-		(void) getsockname(
-		    nni_posix_pfd_fd(l->pfd), (void *) &ss, &len);
-		(void) nni_posix_sockaddr2nn(&sa, &ss, len);
-	} else {
-		sa.s_family = NNG_AF_UNSPEC;
-	}
-	nni_mtx_unlock(&l->mtx);
-	return (nni_copyout_sockaddr(&sa, buf, szp, t));
-}
-
-static int
+static nng_err
 tcp_listener_set_nodelay(void *arg, const void *buf, size_t sz, nni_type t)
 {
-	nni_tcp_listener *l = arg;
-	int               rv;
-	bool              b;
+	tcp_listener *l = arg;
+	nng_err       rv;
+	bool          b;
 
-	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != 0) || (l == NULL)) {
+	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != NNG_OK) ||
+	    (l == NULL)) {
 		return (rv);
 	}
 	nni_mtx_lock(&l->mtx);
 	l->nodelay = b;
 	nni_mtx_unlock(&l->mtx);
-	return (0);
+	return (NNG_OK);
 }
 
-static int
+static nng_err
 tcp_listener_get_nodelay(void *arg, void *buf, size_t *szp, nni_type t)
 {
-	bool              b;
-	nni_tcp_listener *l = arg;
+	bool          b;
+	tcp_listener *l = arg;
 	nni_mtx_lock(&l->mtx);
 	b = l->nodelay;
 	nni_mtx_unlock(&l->mtx);
 	return (nni_copyout_bool(b, buf, szp, t));
 }
 
-static int
+static nng_err
 tcp_listener_set_keepalive(void *arg, const void *buf, size_t sz, nni_type t)
 {
-	nni_tcp_listener *l = arg;
-	int               rv;
-	bool              b;
+	tcp_listener *l = arg;
+	nng_err       rv;
+	bool          b;
 
-	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != 0) || (l == NULL)) {
+	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != NNG_OK) ||
+	    (l == NULL)) {
 		return (rv);
 	}
 	nni_mtx_lock(&l->mtx);
 	l->keepalive = b;
 	nni_mtx_unlock(&l->mtx);
-	return (0);
+	return (NNG_OK);
 }
 
-static int
+static nng_err
 tcp_listener_get_keepalive(void *arg, void *buf, size_t *szp, nni_type t)
 {
-	bool              b;
-	nni_tcp_listener *l = arg;
+	bool          b;
+	tcp_listener *l = arg;
 	nni_mtx_lock(&l->mtx);
 	b = l->keepalive;
 	nni_mtx_unlock(&l->mtx);
 	return (nni_copyout_bool(b, buf, szp, t));
 }
 
+static nng_err
+tcp_listener_get_port(void *arg, void *buf, size_t *szp, nni_type t)
+{
+	tcp_listener           *l = arg;
+	int                     port;
+	struct sockaddr_storage ss;
+	socklen_t               len = sizeof(ss);
+
+	nni_mtx_lock(&l->mtx);
+	if (!l->started) {
+		nni_mtx_unlock(&l->mtx);
+		return (NNG_ESTATE);
+	}
+	(void) getsockname(nni_posix_pfd_fd(&l->pfd), (void *) &ss, &len);
+	nni_mtx_unlock(&l->mtx);
+
+	switch (ss.ss_family) {
+	case AF_INET:
+		port =
+		    htons(((struct sockaddr_in *) ((void *) (&ss)))->sin_port);
+		break;
+	case AF_INET6:
+		port = htons(
+		    ((struct sockaddr_in6 *) ((void *) (&ss)))->sin6_port);
+		break;
+	default:
+		port = 0;
+		break;
+	}
+
+	return (nni_copyout_int(port, buf, szp, t));
+}
+
+static nng_err
+tcp_listener_set_listen_fd(void *arg, const void *buf, size_t sz, nni_type t)
+{
+	tcp_listener           *l = arg;
+	int                     fd;
+	struct sockaddr_storage ss;
+	socklen_t               len = sizeof(ss);
+	nng_err                 rv;
+
+	if ((rv = nni_copyin_int(&fd, buf, sz, 0, NNI_MAXINT, t)) != NNG_OK) {
+		return (rv);
+	}
+
+	if (getsockname(fd, (void *) &ss, &len) != 0) {
+		return (nni_plat_errno(errno));
+	}
+
+	if (((nni_posix_sockaddr2nn(&l->sa, &ss, len)) != 0) ||
+#ifdef NNG_ENABLE_IPV6
+	    ((ss.ss_family != AF_INET) && (ss.ss_family != AF_INET6))
+#else
+	    (ss.ss_family != AF_INET)
+#endif
+	) {
+		return (NNG_EADDRINVAL);
+	}
+
+	nni_mtx_lock(&l->mtx);
+	if (l->started) {
+		nni_mtx_unlock(&l->mtx);
+		return (NNG_EBUSY);
+	}
+	if (l->closed) {
+		nni_mtx_unlock(&l->mtx);
+		return (NNG_ECLOSED);
+	}
+	nni_posix_pfd_init(&l->pfd, fd, tcp_listener_cb, l);
+	l->started = true;
+	nni_mtx_unlock(&l->mtx);
+	return (NNG_OK);
+}
+
+#ifdef NNG_TEST_LIB
+static nng_err
+tcp_listener_get_listen_fd(void *arg, void *buf, size_t *szp, nni_type t)
+{
+	nng_err       rv;
+	tcp_listener *l = arg;
+	nni_mtx_lock(&l->mtx);
+	NNI_ASSERT(l->started);
+	NNI_ASSERT(!l->closed);
+	rv = nni_copyout_int(nni_posix_pfd_fd(&l->pfd), buf, szp, t);
+	nni_mtx_unlock(&l->mtx);
+	return (rv);
+}
+#endif
+
 static const nni_option tcp_listener_options[] = {
-	{
-	    .o_name = NNG_OPT_LOCADDR,
-	    .o_get  = tcp_listener_get_locaddr,
-	},
 	{
 	    .o_name = NNG_OPT_TCP_NODELAY,
 	    .o_set  = tcp_listener_set_nodelay,
@@ -403,20 +447,73 @@ static const nni_option tcp_listener_options[] = {
 	    .o_get  = tcp_listener_get_keepalive,
 	},
 	{
+	    .o_name = NNG_OPT_BOUND_PORT,
+	    .o_get  = tcp_listener_get_port,
+	},
+	{
+	    .o_name = NNG_OPT_LISTEN_FD,
+	    .o_set  = tcp_listener_set_listen_fd,
+#ifdef NNG_TEST_LIB
+	    .o_get = tcp_listener_get_listen_fd,
+#endif
+	},
+	{
 	    .o_name = NULL,
 	},
 };
 
-int
-nni_tcp_listener_get(
-    nni_tcp_listener *l, const char *name, void *buf, size_t *szp, nni_type t)
+static nng_err
+tcp_listener_get(
+    void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
-	return (nni_getopt(tcp_listener_options, name, l, buf, szp, t));
+	return (nni_getopt(tcp_listener_options, name, arg, buf, szp, t));
 }
 
-int
-nni_tcp_listener_set(nni_tcp_listener *l, const char *name, const void *buf,
-    size_t sz, nni_type t)
+static nng_err
+tcp_listener_set(
+    void *arg, const char *name, const void *buf, size_t sz, nni_type t)
 {
-	return (nni_setopt(tcp_listener_options, name, l, buf, sz, t));
+	return (nni_setopt(tcp_listener_options, name, arg, buf, sz, t));
+}
+
+static nng_err
+tcp_listener_alloc_addr(nng_stream_listener **lp, const nng_sockaddr *sa)
+{
+	tcp_listener *l;
+
+	if ((l = NNI_ALLOC_STRUCT(l)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+
+	nni_mtx_init(&l->mtx);
+	nni_aio_list_init(&l->acceptq);
+
+	l->closed  = false;
+	l->started = false;
+	l->nodelay = true;
+	l->sa      = *sa;
+
+	l->ops.sl_free   = tcp_listener_free;
+	l->ops.sl_close  = tcp_listener_close;
+	l->ops.sl_stop   = tcp_listener_stop;
+	l->ops.sl_listen = tcp_listener_listen;
+	l->ops.sl_accept = tcp_listener_accept;
+	l->ops.sl_get    = tcp_listener_get;
+	l->ops.sl_set    = tcp_listener_set;
+
+	*lp = (void *) l;
+	return (NNG_OK);
+}
+
+nng_err
+nni_tcp_listener_alloc(nng_stream_listener **lp, const nng_url *url)
+{
+	nng_err      rv;
+	nng_sockaddr sa;
+
+	if ((rv = nni_url_to_address(&sa, url)) != NNG_OK) {
+		return (rv);
+	}
+
+	return (tcp_listener_alloc_addr(lp, &sa));
 }
