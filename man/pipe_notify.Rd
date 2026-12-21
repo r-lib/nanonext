@@ -41,7 +41,9 @@ socket.
 
 For remove: this event occurs after the pipe has been removed from the
 socket. The underlying transport may be closed at this point, and it is not
-possible to communicate using this pipe.
+possible to communicate using this pipe. This event occurs only for pipes
+added after a notification was first set on the socket, so set
+notifications before dialing or listening.
 }
 \examples{
 s <- socket(listen = "inproc://nanopipe")

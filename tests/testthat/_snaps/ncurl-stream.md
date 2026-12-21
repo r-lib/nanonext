@@ -126,13 +126,53 @@
       Error in `parse_url()`:
       ! 3 | Invalid argument
 
+---
+
+    Code
+      parse_url("WSS://host/")
+    Condition
+      Error in `parse_url()`:
+      ! 9 | Not supported
+
+---
+
+    Code
+      parse_url("unknown://host/")
+    Condition
+      Error in `parse_url()`:
+      ! 9 | Not supported
+
 # external echo WebSocket supports synchronous and asynchronous messaging
+
+    Code
+      opt(s, "ws:response-headers")
+    Condition
+      Error in `opt()`:
+      ! 9 | Not supported
+
+---
 
     Code
       opt(s, "ws:request-headers") <- "test\n"
     Condition
       Error in `opt<-`:
-      ! 24 | Read only resource
+      ! 9 | Not supported
+
+---
+
+    Code
+      opt(s, "ws:request-headers")
+    Condition
+      Error in `opt()`:
+      ! 9 | Not supported
+
+---
+
+    Code
+      opt(s, "tcp-nodelay") <- FALSE
+    Condition
+      Error in `opt<-`:
+      ! 9 | Not supported
 
 ---
 

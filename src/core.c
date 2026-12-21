@@ -235,12 +235,54 @@ void listener_finalizer(SEXP xptr) {
 
 }
 
+int nano_socket_open(nano_socket **sp, int (*opener)(nng_socket *)) {
+
+  int xc;
+  nano_socket *s = calloc(1, sizeof(nano_socket));
+  if (s == NULL)
+    return NNG_ENOMEM;
+
+  if ((xc = opener(&s->sock))) {
+    free(s);
+    return xc;
+  }
+  // NNG copies the receive limit to endpoints at creation, so it must be set
+  // before any dialer or listener: zero keeps nanonext's unlimited default
+  if ((xc = nng_socket_set_size(s->sock, NNG_OPT_RECVMAXSZ, 0))) {
+    nng_socket_close(s->sock);
+    free(s);
+    return xc;
+  }
+  snprintf(s->name, sizeof(s->name), "%d", nng_socket_id(s->sock));
+  s->state = NANO_SOCK_CALLER;
+  s->refs = 1;
+  *sp = s;
+  return 0;
+
+}
+
+// called under nano_dev_mtx
+void nano_socket_release(nano_socket *s) {
+
+  if (--s->refs == 0)
+    free(s);
+
+}
+
 void socket_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
-  nng_socket *xp = (nng_socket *) NANO_PTR(xptr);
-  nng_close(*xp);
-  free(xp);
+  nano_socket *s = (nano_socket *) NANO_PTR(xptr);
+  nng_mtx_lock(nano_dev_mtx);
+  const int owned = s->state == NANO_SOCK_CALLER;
+  if (owned)
+    s->state = NANO_SOCK_STOPPED;
+  nng_mtx_unlock(nano_dev_mtx);
+  if (owned)
+    nng_socket_close(s->sock);
+  nng_mtx_lock(nano_dev_mtx);
+  nano_socket_release(s);
+  nng_mtx_unlock(nano_dev_mtx);
 
 }
 
@@ -249,6 +291,16 @@ void tls_finalizer(SEXP xptr) {
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_tls_config *xp = (nng_tls_config *) NANO_PTR(xptr);
   nng_tls_config_free(xp);
+
+}
+
+void nano_deprecate(const int which, const char *msg) {
+
+  static int warned[2] = {0, 0};
+  if (!warned[which]) {
+    warned[which] = 1;
+    Rf_warningcall(R_NilValue, "%s", msg);
+  }
 
 }
 
@@ -309,30 +361,29 @@ SEXP nano_findVarInFrame(const SEXP env, const SEXP sym, int *found) {
 
 }
 
-SEXP nano_url_with_port(nng_url *up, int port) {
+SEXP nano_url_string(const nng_url *up) {
 
-  char port_s[8];
-  const int port_len = snprintf(port_s, sizeof(port_s), "%d", port);
-  const int ipv6 = strchr(up->u_hostname, ':') != NULL;
+  const int len = nng_url_sprintf(NULL, 0, up);
+  char *buf = R_alloc((size_t) len + 1, 1);
+  nng_url_sprintf(buf, (size_t) len + 1, up);
+  return Rf_mkString(buf);
 
-  size_t len = strlen(up->u_scheme) + 3 + strlen(up->u_hostname) + (ipv6 ? 2 : 0) +
-               1 + (size_t) port_len;
-  if (up->u_path != NULL) len += strlen(up->u_path);
-  if (up->u_query != NULL && up->u_query[0] != '\0') len += 1 + strlen(up->u_query);
-  if (up->u_fragment != NULL && up->u_fragment[0] != '\0') len += 1 + strlen(up->u_fragment);
+}
 
-  char *s = R_alloc(len + 1, 1);
-  char *p = s;
-  size_t r = len + 1;
-  int n;
-  n = snprintf(p, r, "%s://", up->u_scheme); p += n; r -= (size_t) n;
-  n = snprintf(p, r, ipv6 ? "[%s]" : "%s", up->u_hostname); p += n; r -= (size_t) n;
-  n = snprintf(p, r, ":%s", port_s); p += n; r -= (size_t) n;
-  if (up->u_path != NULL) { n = snprintf(p, r, "%s", up->u_path); p += n; r -= (size_t) n; }
-  if (up->u_query != NULL && up->u_query[0] != '\0') { n = snprintf(p, r, "?%s", up->u_query); p += n; r -= (size_t) n; }
-  if (up->u_fragment != NULL && up->u_fragment[0] != '\0') snprintf(p, r, "#%s", up->u_fragment);
+// an unset port is resolved by NNG on binding, in which case the listener URL
+// carries the ephemeral port: otherwise the user-supplied URL is kept
+SEXP nano_listener_url(nng_listener l, SEXP url) {
 
-  return Rf_mkString(s);
+  nng_url *up;
+  const nng_url *lp;
+  if (nng_url_parse(&up, CHAR(STRING_ELT(url, 0))))
+    return url;
+  const int unset = nng_url_port(up) == 0;
+  nng_url_free(up);
+  if (unset && nng_listener_get_url(l, &lp) == 0 && nng_url_port(lp) != 0)
+    return nano_url_string(lp);
+
+  return url;
 
 }
 

@@ -1,6 +1,5 @@
 // nanonext - dispatcher implementation -----------------------------------------
 
-#define NANONEXT_PROTOCOLS
 #include "nanonext.h"
 
 // L'Ecuyer-CMRG RNG stream advancement ----------------------------------------
@@ -299,7 +298,7 @@ static void dispatch_start_send(nano_dispatcher *d, nano_dispatch_daemon *dd, nn
     nng_msg_free(stale);
   nng_msg_set_pipe(msg, (nng_pipe) {.id = (uint32_t) dd->pipe});
   nng_aio_set_msg(ds->aio, msg);
-  nng_send_aio(*d->poly_sock, ds->aio);
+  nng_socket_send(*d->poly_sock, ds->aio);
 
 }
 
@@ -336,7 +335,7 @@ static void dispatch_queue_signal(nano_dispatcher *d, int pipe) {
   if (!d->sig_active) {
     d->sig_active = 1;
     nng_aio_set_msg(d->sig_aio, msg);
-    nng_send_aio(*d->poly_sock, d->sig_aio);
+    nng_socket_send(*d->poly_sock, d->sig_aio);
     return;
   }
 
@@ -358,18 +357,19 @@ static void dispatch_queue_signal(nano_dispatcher *d, int pipe) {
 static void dispatch_sig_cb(void *arg) {
 
   nano_dispatcher *d = (nano_dispatcher *) arg;
-  if (nng_aio_result(d->sig_aio) != 0)
+  const int res = nng_aio_result(d->sig_aio);
+  if (res != 0)
     nng_msg_free(nng_aio_get_msg(d->sig_aio));
 
   nano_signode *node = NULL;
   nng_mtx_lock(d->mtx);
-  if (!d->stopped && d->sig_head != NULL) {
+  if (!d->stopped && res != NNG_ESTOPPED && d->sig_head != NULL) {
     node = d->sig_head;
     d->sig_head = node->next;
     if (d->sig_head == NULL)
       d->sig_tail = NULL;
     nng_aio_set_msg(d->sig_aio, node->msg);
-    nng_send_aio(*d->poly_sock, d->sig_aio);
+    nng_socket_send(*d->poly_sock, d->sig_aio);
   } else {
     d->sig_active = 0;
   }
@@ -494,7 +494,7 @@ static void host_recv_cb(void *arg) {
   const int res = nng_aio_result(d->host_aio);
 
   if (res != 0) {
-    if (res == NNG_ECLOSED || res == NNG_ECANCELED)
+    if (res == NNG_ECLOSED || res == NNG_ECANCELED || res == NNG_ESTOPPED)
       return;
     nng_mtx_lock(d->mtx);
     const int stopped = d->stopped;
@@ -515,13 +515,13 @@ static void daemon_recv_cb(void *arg) {
   const int res = nng_aio_result(r->aio);
 
   if (res != 0) {
-    if (res == NNG_ECLOSED || res == NNG_ECANCELED)
+    if (res == NNG_ECLOSED || res == NNG_ECANCELED || res == NNG_ESTOPPED)
       return;
     nng_mtx_lock(d->mtx);
     const int stopped = d->stopped;
     nng_mtx_unlock(d->mtx);
     if (!stopped)
-      nng_recv_aio(*d->poly_sock, r->aio);
+      nng_socket_recv(*d->poly_sock, r->aio);
     return;
   }
 
@@ -530,7 +530,7 @@ static void daemon_recv_cb(void *arg) {
 }
 
 // NNG runs REM_POST for a pipe strictly after its ADD_POST, and all pipe
-// callbacks complete before nng_close() returns
+// callbacks complete before nng_socket_close() returns
 static void dispatch_pipe_cb(nng_pipe p, nng_pipe_ev ev, void *arg) {
 
   nano_dispatcher *d = (nano_dispatcher *) arg;
@@ -652,7 +652,7 @@ static void dispatch_handle_connect(nano_dispatcher *d, int pipe) {
   nng_msg_set_pipe(msg, (nng_pipe) {.id = (uint32_t) pipe});
   ds->sending = 1;
   nng_aio_set_msg(ds->init_aio, msg);
-  nng_send_aio(*d->poly_sock, ds->init_aio);
+  nng_socket_send(*d->poly_sock, ds->init_aio);
   nng_mtx_unlock(d->mtx);
   return;
 
@@ -763,7 +763,7 @@ static void dispatch_handle_daemon_recv(nano_dispatcher *d, nano_drecv *dr) {
     nng_msg_free(msg);
   }
 
-  nng_recv_aio(*d->poly_sock, dr->aio);
+  nng_socket_recv(*d->poly_sock, dr->aio);
 
 }
 
@@ -853,7 +853,7 @@ static void dispatch_shutdown(nano_dispatcher *d) {
 
   // close the poly socket: daemon pipes close and in-flight per-daemon sends
   // abort (leftover messages are released when the senders are freed)
-  nng_close(*d->poly_sock);
+  nng_socket_close(*d->poly_sock);
 
   for (nano_dsend *ds = d->retired; ds != NULL; ) {
     nano_dsend *next = ds->next;
@@ -871,7 +871,7 @@ static void dispatch_shutdown(nano_dispatcher *d) {
   free(d->daemons);
 
   // abort in-flight reply forwards and close their ctxs; every rep ctx held
-  // here must be closed before the rep socket is: nng_close blocks until
+  // here must be closed before the rep socket is: nng_socket_close blocks until
   // the socket's ctx list is empty
   for (nano_reply *r = d->reply_active; r != NULL; ) {
     nano_reply *next = r->next;
@@ -901,7 +901,7 @@ static void dispatch_shutdown(nano_dispatcher *d) {
     nng_msg_free(m);
   }
 
-  nng_close(*d->rep_sock);
+  nng_socket_close(*d->rep_sock);
 
   for (nano_signode *node = d->sig_head; node != NULL; ) {
     nano_signode *next = node->next;
@@ -950,6 +950,7 @@ static void dispatcher_handle_release(nano_dispatcher_handle *h) {
 static void dispatcher_handle_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
 
   nano_dispatcher_handle *h = (nano_dispatcher_handle *) NANO_PTR(xptr);
   dispatcher_handle_release(h);
@@ -1053,7 +1054,8 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
 
   // POLY socket for daemon connections; all dispatcher state must be in
   // place before the listener starts, as pipe callbacks fire immediately
-  if ((xc = nng_pair1_open_poly(&h->poly_sock)))
+  if ((xc = nng_pair1_open_poly(&h->poly_sock)) ||
+      (xc = nng_socket_set_size(h->poly_sock, NNG_OPT_RECVMAXSZ, 0)))
     goto fail;
 
   if ((xc = nng_pipe_notify(h->poly_sock, NNG_PIPE_EV_ADD_POST, dispatch_pipe_cb, d)) ||
@@ -1065,7 +1067,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
   if (TYPEOF(tls) != NILSXP && !NANO_PTR_CHECK(tls, nano_TlsSymbol)) {
     nng_tls_config *cfg = (nng_tls_config *) NANO_PTR(tls);
     if ((xc = nng_listener_create(&listener, h->poly_sock, url_str)) ||
-        (xc = nng_listener_set_ptr(listener, NNG_OPT_TLS_CONFIG, cfg)) ||
+        (xc = nng_listener_set_tls(listener, cfg)) ||
         (xc = nng_listener_start(listener, 0)))
       goto fail;
   } else {
@@ -1074,7 +1076,8 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
   }
 
   // REP socket dials into the host's inproc:// REQ socket
-  if ((xc = nng_rep0_open(&h->rep_sock)))
+  if ((xc = nng_rep0_open(&h->rep_sock)) ||
+      (xc = nng_socket_set_size(h->rep_sock, NNG_OPT_RECVMAXSZ, 0)))
     goto fail_live;
 
   const char *disp_url_str = CHAR(STRING_ELT(disp_url, 0));
@@ -1085,7 +1088,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
   // Start initial receive operations
   nng_ctx_recv(d->host_ctx, d->host_aio);
   for (int i = 0; i < DISPATCH_RECV_POOL; i++)
-    nng_recv_aio(*d->poly_sock, d->drecv[i].aio);
+    nng_socket_recv(*d->poly_sock, d->drecv[i].aio);
 
   h->owns_resources = 1;
 
@@ -1094,18 +1097,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
   PROTECT(xptr = R_MakeExternalPtr(h, nano_ThreadSymbol, R_NilValue));
   R_RegisterCFinalizerEx(xptr, dispatcher_handle_finalizer, TRUE);
 
-  // Attach resolved listener URL as attribute
-  SEXP resolved_url = url;
-  nng_url *up;
-  if (nng_url_parse(&up, url_str) == 0) {
-    if (up->u_port != NULL && up->u_port[0] == '0' && up->u_port[1] == '\0') {
-      int port;
-      if (nng_listener_get_int(listener, NNG_OPT_TCP_BOUND_PORT, &port) == 0)
-        resolved_url = nano_url_with_port(up, port);
-    }
-    nng_url_free(up);
-  }
-  Rf_setAttrib(xptr, nano_UrlSymbol, resolved_url);
+  Rf_setAttrib(xptr, nano_UrlSymbol, nano_listener_url(listener, url));
 
   UNPROTECT(1);
   return xptr;
@@ -1123,7 +1115,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
       free(r);
       r = next;
     }
-    nng_close(h->poly_sock);
+    nng_socket_close(h->poly_sock);
     free(d->daemons);
     free(d->init_template);
     free(d->conn_reset_buf);

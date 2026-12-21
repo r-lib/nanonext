@@ -1,6 +1,5 @@
 // nanonext - C level - Threaded Applications ----------------------------------
 
-#define NANONEXT_PROTOCOLS
 #define NANONEXT_IO
 #include "nanonext.h"
 
@@ -31,6 +30,7 @@ void nano_thread_shutdown(void) {
 static void thread_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nng_thread *xp = (nng_thread *) NANO_PTR(xptr);
   nng_thread_destroy(xp);
 
@@ -42,6 +42,7 @@ static void thread_finalizer(SEXP xptr) {
 static void thread_aio_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_thread_aio *xp = (nano_thread_aio *) NANO_PTR(xptr);
   nano_cv *ncv = xp->cv;
   nng_mtx *mtx = ncv->mtx;
@@ -247,6 +248,7 @@ SEXP rnng_wait_thread_create(SEXP x) {
       break;
     case SENDAIO:
     case IOV_SENDAIO:
+    case DEVICE_AIO:
       nano_aio_result(x);
       break;
     case HTTP_AIO:
@@ -407,6 +409,7 @@ static void nano_read_thread(void *arg) {
   nng_socket sock = {0};
   nng_dialer dp = {0};
   if ((xc = nng_push0_open(&sock)) ||
+      (xc = nng_socket_set_size(sock, NNG_OPT_RECVMAXSZ, 0)) ||
       (xc = nng_dialer_create(&dp, sock, "inproc://nanonext-reserved-reader")) ||
       (xc = nng_dialer_start(dp, 0)))
     goto cleanup;
@@ -423,7 +426,7 @@ static void nano_read_thread(void *arg) {
   }
 
   cleanup:
-  nng_close(sock);
+  nng_socket_close(sock);
 
 }
 
@@ -433,15 +436,14 @@ SEXP rnng_read_stdin(SEXP interactive) {
     Rf_error("can only be used in non-interactive sessions");
 
   int xc;
-  nng_socket *sock = NULL;
-  nng_listener *lp = NULL;
-  sock = malloc(sizeof(nng_socket));
-  NANO_ENSURE_ALLOC(sock);
-  lp = malloc(sizeof(nng_listener));
+  nano_socket *sock = NULL;
+  nng_listener *lp = malloc(sizeof(nng_listener));
   NANO_ENSURE_ALLOC(lp);
 
-  if ((xc = nng_pull0_open(sock)) ||
-      (xc = nng_listener_create(lp, *sock, "inproc://nanonext-reserved-reader")) ||
+  if ((xc = nano_socket_open(&sock, nng_pull0_open)))
+    goto failmem;
+
+  if ((xc = nng_listener_create(lp, sock->sock, "inproc://nanonext-reserved-reader")) ||
       (xc = nng_listener_start(*lp, 0)))
     goto fail;
 
@@ -459,7 +461,7 @@ SEXP rnng_read_stdin(SEXP interactive) {
   R_RegisterCFinalizerEx(socket, socket_finalizer, TRUE);
 
   NANO_CLASS2(socket, "nanoSocket", "nano");
-  Rf_setAttrib(socket, nano_IdSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(socket, nano_IdSymbol, Rf_ScalarInteger(nng_socket_id(sock->sock)));
   Rf_setAttrib(socket, nano_ProtocolSymbol, Rf_mkString("pull"));
   Rf_setAttrib(socket, nano_StateSymbol, Rf_mkString("opened"));
 
@@ -467,10 +469,10 @@ SEXP rnng_read_stdin(SEXP interactive) {
   return socket;
 
   fail:
-  nng_close(*sock);
+  nng_socket_close(sock->sock);
+  free(sock);
   failmem:
   free(lp);
-  free(sock);
   ERROR_OUT(xc);
 
 }

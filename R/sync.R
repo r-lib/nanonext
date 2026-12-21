@@ -153,7 +153,9 @@ cv_signal <- function(cv) invisible(.Call(rnng_cv_signal, cv))
 #'
 #' For remove: this event occurs after the pipe has been removed from the
 #' socket. The underlying transport may be closed at this point, and it is not
-#' possible to communicate using this pipe.
+#' possible to communicate using this pipe. This event occurs only for pipes
+#' added after a notification was first set on the socket, so set
+#' notifications before dialing or listening.
 #'
 #' @param socket a Socket.
 #' @param cv a 'conditionVariable' to signal, or NULL to cancel a previously set

@@ -306,3 +306,34 @@ test_that("server shutdown closes multiple WebSocket clients", {
   }
   expect_snapshot(error = TRUE, multi_ws_srv$start())
 })
+test_that("WebSocket on_open receives the complete stored request headers", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  ws_req <- NULL
+  srv <- http_server(
+    "http://127.0.0.1:0",
+    handler_ws("/ws", function(ws, data) NULL, on_open = function(ws, req) ws_req <<- req)
+  )
+  local_websocket_test_close(srv)
+  expect_equal(srv$start(), 0L)
+  hostport <- sub("^http://", "", srv$url)
+  s <- stream(dial = paste0("tcp://", hostport), buffer = 8192L)
+  local_websocket_test_close(s)
+  request <- c(
+    "GET /ws HTTP/1.1", "Host: first", "Upgrade: websocket", "Connection: Upgrade",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13",
+    "X-Dup: one", "X-Dup: two", "X-Empty:", paste("Host:", hostport)
+  )
+  expect_equal(send(s, paste0(paste(request, collapse = "\r\n"), "\r\n\r\n"), block = 2000L), 0L)
+  run_until(\() !is.null(ws_req))
+  expect_identical(ws_req$uri, "/ws")
+  expect_identical(
+    ws_req$headers,
+    c(
+      Host = hostport, Upgrade = "websocket", Connection = "Upgrade",
+      `Sec-WebSocket-Key` = "dGhlIHNhbXBsZSBub25jZQ==", `Sec-WebSocket-Version` = "13",
+      `X-Dup` = "one, two", `X-Empty` = ""
+    )
+  )
+  expect_equal(srv$close(), 0L)
+})

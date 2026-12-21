@@ -223,6 +223,7 @@ static void cv_finalizer(SEXP xptr) {
 static void request_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_saio *saio = (nano_saio *) xp->cb;
   nng_aio_free(saio->aio);
@@ -587,6 +588,7 @@ SEXP rnng_set_promise_context(SEXP x, SEXP ctx) {
     break;
   case SENDAIO:
   case IOV_SENDAIO:
+  case DEVICE_AIO:
     return R_NilValue;
   }
 
@@ -611,15 +613,15 @@ SEXP rnng_pipe_notify(SEXP socket, SEXP cv, SEXP add, SEXP remove, SEXP flag) {
     Rf_error("`socket` is not a valid Socket");
 
   int xc;
-  nng_socket *sock;
+  nng_socket sock;
 
   if (cv == R_NilValue) {
 
-    sock = (nng_socket *) NANO_PTR(socket);
-    if (NANO_INTEGER(add) && (xc = nng_pipe_notify(*sock, NNG_PIPE_EV_ADD_POST, NULL, NULL)))
+    sock = NANO_SOCKET(socket);
+    if (NANO_INTEGER(add) && (xc = nng_pipe_notify(sock, NNG_PIPE_EV_ADD_POST, NULL, NULL)))
       ERROR_OUT(xc);
 
-    if (NANO_INTEGER(remove) && (xc = nng_pipe_notify(*sock, NNG_PIPE_EV_REM_POST, NULL, NULL)))
+    if (NANO_INTEGER(remove) && (xc = nng_pipe_notify(sock, NNG_PIPE_EV_REM_POST, NULL, NULL)))
       ERROR_OUT(xc);
 
     return nano_success;
@@ -628,16 +630,16 @@ SEXP rnng_pipe_notify(SEXP socket, SEXP cv, SEXP add, SEXP remove, SEXP flag) {
     Rf_error("`cv` is not a valid Condition Variable");
   }
 
-  sock = (nng_socket *) NANO_PTR(socket);
+  sock = NANO_SOCKET(socket);
   nano_cv *cvp = (nano_cv *) NANO_PTR(cv);
   const int flg = nano_integer(flag);
 
   cvp->flag = flg < 0 ? 1 : flg;
 
-  if (NANO_INTEGER(add) && (xc = nng_pipe_notify(*sock, NNG_PIPE_EV_ADD_POST, pipe_cb_signal, cvp)))
+  if (NANO_INTEGER(add) && (xc = nng_pipe_notify(sock, NNG_PIPE_EV_ADD_POST, pipe_cb_signal, cvp)))
     ERROR_OUT(xc);
 
-  if (NANO_INTEGER(remove) && (xc = nng_pipe_notify(*sock, NNG_PIPE_EV_REM_POST, pipe_cb_signal, cvp)))
+  if (NANO_INTEGER(remove) && (xc = nng_pipe_notify(sock, NNG_PIPE_EV_REM_POST, pipe_cb_signal, cvp)))
     ERROR_OUT(xc);
 
   R_MakeWeakRef(socket, cv, R_NilValue, FALSE);
@@ -665,18 +667,18 @@ SEXP rnng_monitor_create(SEXP socket, SEXP cv) {
   NANO_ENSURE_ALLOC(monitor->ids);
   monitor->size = n;
   monitor->cv = (nano_cv *) NANO_PTR(cv);
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
+  nng_socket sock = NANO_SOCKET(socket);
 
-  if ((xc = nng_pipe_notify(*sock, NNG_PIPE_EV_ADD_POST, pipe_cb_monitor, monitor)))
+  if ((xc = nng_pipe_notify(sock, NNG_PIPE_EV_ADD_POST, pipe_cb_monitor, monitor)))
     goto failmem;
 
-  if ((xc = nng_pipe_notify(*sock, NNG_PIPE_EV_REM_POST, pipe_cb_monitor, monitor)))
+  if ((xc = nng_pipe_notify(sock, NNG_PIPE_EV_REM_POST, pipe_cb_monitor, monitor)))
     goto failmem;
 
   PROTECT(xptr = R_MakeExternalPtr(monitor, nano_MonitorSymbol, R_NilValue));
   R_RegisterCFinalizerEx(xptr, monitor_finalizer, TRUE);
   NANO_CLASS2(xptr, "nanoMonitor", "nano");
-  Rf_setAttrib(xptr, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(xptr, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(sock)));
   UNPROTECT(1);
 
   return xptr;

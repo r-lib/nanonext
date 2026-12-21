@@ -26,7 +26,14 @@
 #   5. Windows AF_UNIX capability: define NNG_HAVE_UNIX_SOCKETS only when the
 #      toolchain provides <afunix.h>, so one static Makevars serves toolchains
 #      with and without it.
-#   6. Windows ipc:// named-pipe shim (transitional): keep ipc:// on named
+#   6. Late aio abort: an abort that arrives after an operation has finished
+#      leaves its result alone, as nng_aio_abort() is documented to. Upstream
+#      otherwise overwrites the finished result, which drops (and leaks) a
+#      received message when cancellation races completion.
+#   7. TLS send cancellation: cancelling the send at the head of the queue
+#      also aborts the transport receive, as a send waiting on the handshake
+#      otherwise ignores its timeout until the peer closes the connection.
+#   8. Windows ipc:// named-pipe shim (transitional): keep ipc:// on named
 #      pipes, as in NNG 1, alongside winpipe://. Delete this section and
 #      re-vendor once mirai uses winpipe:// and requires nanonext >= 2.0.0.
 
@@ -277,7 +284,41 @@ patch_perl core/defs.h '
 '
 
 # ---------------------------------------------------------------------------
-echo "6. Windows ipc:// named-pipe shim (transitional) ..."
+echo "6. Late aio abort ..."
+
+patch_perl core/aio.h '
+  s/(\tbool         a_finishing;\n)(?!\tbool         a_done;)/$1\tbool         a_done;\n/;
+' '
+  /\tbool         a_finishing;\n\tbool         a_done;\n/
+'
+patch_perl core/aio.c '
+  s/(\taio->a_abort            = false;\n)(?!\taio->a_done)/$1\taio->a_done             = false;\n/;
+  s/(\tstopped        = aio->a_stop;\n)(?!\taio->a_done)/$1\taio->a_done    = true;\n/;
+  s/(?<!\t\taio->a_done = true;\n)(\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);)/\t\taio->a_done = true;\n$1/g;
+  s/(\t\tif \(fn == NULL)\) \{\n(\t\t\t[^\n]*\n)?(\t\t\taio->a_abort  = true;)/$1 \&\& !aio->a_done) {\n$2$3/;
+' '
+  /\taio->a_abort            = false;\n\taio->a_done             = false;\n/ &&
+  /\tstopped        = aio->a_stop;\n\taio->a_done    = true;\n/ &&
+  (() = /\t\taio->a_done = true;\n\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);/g) == 3 &&
+  /\t\tif \(fn == NULL && !aio->a_done\) \{\n(?:\t\t\t[^\n]*\n)?\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/ &&
+  !/if \(fn == NULL\) \{\n(?:\t\t\t[^\n]*\n)?\t\t\taio->a_abort  = true;/
+'
+
+# ---------------------------------------------------------------------------
+echo "7. TLS send cancellation ..."
+
+# A cancelled head-of-queue aio is connection-fatal upstream: its transport
+# aio is aborted and the error fails every queued aio. During the handshake the
+# send waits on the transport receive with the transport send idle, where the
+# abort is a no-op, so the cancellation never takes effect.
+patch_perl supplemental/tls/tls_common.c '
+  s/(\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n)(?!\t\tnni_aio_abort\(&conn->bio_recv, rv\);)/$1\t\tnni_aio_abort(&conn->bio_recv, rv);\n/;
+' '
+  /\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n\t\tnni_aio_abort\(&conn->bio_recv, rv\);\n\t\} else if \(nni_aio_list_active\(aio\)\) \{/
+'
+
+# ---------------------------------------------------------------------------
+echo "8. Windows ipc:// named-pipe shim (transitional) ..."
 
 patch_perl core/stream.c '
   s/(#elif defined\(NNG_HAVE_UNIX_SOCKETS\)\n)\t\{\n\t\s*\.scheme\s*= "ipc",\n\t\s*\.dialer_alloc\s*= nni_unix_dialer_alloc,\n\t\s*\.listener_alloc\s*= nni_unix_listener_alloc,\n\t\},\n/$1/;

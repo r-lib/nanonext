@@ -126,6 +126,7 @@ struct nng_aio {
 	bool         a_stopped;
 	bool         a_started;
 	bool         a_finishing;
+	bool         a_done;
 	nni_task     a_task;
 
 	nni_iov  a_iov[NNI_AIO_MAX_IOV];
