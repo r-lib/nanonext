@@ -125,9 +125,9 @@ install.packages("nanonext", repos = "https://r-lib.r-universe.dev")
 #### Linux / Mac / Solaris
 
 Requires R \>= 4.2. Uses a system ‘libnng’ \>= v2.1.0 and ‘libmbedtls’
-v3.6 if present, otherwise compiles the bundled sources (libnng v2.1.0,
-libmbedtls v3.6.5) directly into the package - requiring only a C
-compiler.
+v3.6 if present, otherwise compiles the bundled sources (libnng v2.1.0
+with later upstream fixes, libmbedtls v3.6.5) directly into the
+package - requiring only a C compiler.
 
 Recommended: Let the package compile bundled libraries for optimal
 performance:

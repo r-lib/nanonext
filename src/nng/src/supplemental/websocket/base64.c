@@ -1,6 +1,7 @@
 //
 // Copyright (c) 2014 Wirebird Labs LLC.  All rights reserved.
 // Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 yss25 <https://github.com/yss25>
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"),
@@ -62,7 +63,7 @@ nni_base64_decode(const char *in, size_t in_len, uint8_t *out, size_t out_len)
 		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 	for (io = 0, ii = 0, v = 0, rem = 0; ii < in_len; ii++) {
-		if (isspace(in[ii])) {
+		if (isspace((unsigned char) in[ii])) {
 			continue;
 		}
 
@@ -70,7 +71,7 @@ nni_base64_decode(const char *in, size_t in_len, uint8_t *out, size_t out_len)
 			break;
 		}
 
-		ch = decode[(int) (in[ii])];
+		ch = decode[(unsigned char) in[ii]];
 
 		if (ch == 0xFF) {
 			break;

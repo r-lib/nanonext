@@ -45,10 +45,10 @@ extern "C" {
 #endif
 
 #define NNG_MAJOR_VERSION 2
-#define NNG_MINOR_VERSION 1
+#define NNG_MINOR_VERSION 2
 #define NNG_PATCH_VERSION 0
 
-#define NNG_RELEASE_SUFFIX ""
+#define NNG_RELEASE_SUFFIX "dev"
 
 #define NNG_MAXADDRLEN (128)
 

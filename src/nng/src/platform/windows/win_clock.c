@@ -23,6 +23,7 @@ nni_clock(void)
 int
 nni_time_get(uint64_t *seconds, uint32_t *nanoseconds)
 {
+#if defined(TIME_UTC)
 	struct timespec ts;
 	if (timespec_get(&ts, TIME_UTC) == TIME_UTC) {
 		*seconds     = ts.tv_sec;
@@ -30,6 +31,17 @@ nni_time_get(uint64_t *seconds, uint32_t *nanoseconds)
 		return (0);
 	}
 	return (nni_win_error(GetLastError()));
+#else
+	FILETIME       ft;
+	ULARGE_INTEGER ticks;
+	GetSystemTimeAsFileTime(&ft);
+	ticks.LowPart  = ft.dwLowDateTime;
+	ticks.HighPart = ft.dwHighDateTime;
+	ticks.QuadPart -= 116444736000000000ULL;
+	*seconds     = ticks.QuadPart / 10000000;
+	*nanoseconds = (uint32_t) (ticks.QuadPart % 10000000) * 100;
+	return (0);
+#endif
 }
 
 void

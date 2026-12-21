@@ -41,6 +41,11 @@
 #   9. Non-blocking operations: try a zero-timeout send or receive on a message
 #      queue (pair1 poly and raw sockets) or bus socket before starting its aio,
 #      as NNG 1 and the other protocols do. Upstream always fails these.
+#  10. Windows wall clock: Rtools42 (R 4.2) has no C11 timespec_get(), so read
+#      the system time directly where it is missing.
+#  11. Windows resolver (nanomsg/nng#2447): give each resolver thread its own
+#      slot, as concurrent lookups otherwise overwrite one another's. Delete
+#      this section once the pinned ref contains it.
 
 set -e
 
@@ -395,6 +400,28 @@ patch_perl sp/protocol/bus0/bus.c '
 ' '
   /\tlen = nni_msg_len\(msg\);\n\n\tif \(s->raw\)/ &&
   /\tif \(\(nni_aio_get_timeout\(aio\) != NNG_DURATION_ZERO\) &&\n\t    !nni_aio_start\(aio, NULL, NULL\)\) \{\n\t\tnni_mtx_unlock\(&s->mtx\);\n\t\treturn;\n\t\}\n\tnni_aio_set_msg\(aio, NULL\);\n/
+'
+
+# ---------------------------------------------------------------------------
+echo "10. Windows wall clock ..."
+
+# FILETIME counts 100ns ticks since 1601-01-01.
+patch_perl platform/windows/win_clock.c '
+  s/(\nnni_time_get\([^\n]*\n\{\n)(\tstruct timespec ts;\n.*?\treturn \(nni_win_error\(GetLastError\(\)\)\);\n)\}/$1#if defined(TIME_UTC)\n$2#else\n\tFILETIME       ft;\n\tULARGE_INTEGER ticks;\n\tGetSystemTimeAsFileTime(&ft);\n\tticks.LowPart  = ft.dwLowDateTime;\n\tticks.HighPart = ft.dwHighDateTime;\n\tticks.QuadPart -= 116444736000000000ULL;\n\t*seconds     = ticks.QuadPart \/ 10000000;\n\t*nanoseconds = (uint32_t) (ticks.QuadPart % 10000000) * 100;\n\treturn (0);\n#endif\n}/s;
+' '
+  /\nnni_time_get\([^\n]*\n\{\n#if defined\(TIME_UTC\)\n\tstruct timespec ts;\n\tif \(timespec_get\(&ts, TIME_UTC\) == TIME_UTC\) \{\n/ &&
+  /#else\n\tFILETIME       ft;\n.*?\tGetSystemTimeAsFileTime\(&ft\);\n.*?\treturn \(0\);\n#endif\n\}\n/s &&
+  (() = /timespec_get\(/g) == 1
+'
+
+# ---------------------------------------------------------------------------
+echo "11. Windows resolver ..."
+
+patch_perl platform/windows/win_resolv.c '
+  s/nni_thr_init\(&resolv_thrs\[i\], resolv_worker, NULL\);/nni_thr_init(\n\t\t    &resolv_thrs[i], resolv_worker, (void *) (intptr_t) i);/;
+' '
+  /nni_thr_init\(\n\t\t    &resolv_thrs\[i\], resolv_worker, \(void \*\) \(intptr_t\) i\);/ &&
+  /\tint              tid = \(int\) \(intptr_t\) index;/
 '
 
 echo "=== patch_nng.sh complete ==="

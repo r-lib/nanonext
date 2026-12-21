@@ -40,8 +40,8 @@ export LC_ALL=C
 # Upstream repo. Override with NNG_REPO=/path/to/local/clone for an offline run.
 NNG_REPO="${NNG_REPO:-https://github.com/nanomsg/nng.git}"
 # Pinned upstream ref -- update together with the vendored tree. Any git ref
-# (tag, branch, or commit) is accepted. This is the v2.1.0 tag.
-NNG_DEFAULT_VERSION="0912dcbd63f2f44324fa974e9fc9695c7621abb9"
+# (tag, branch, or commit) is accepted. This is main at v2.1.0-19 (2.2.0-dev).
+NNG_DEFAULT_VERSION="a19fd17815cff1a67761bb4dc36bd317c1627c26"
 
 PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLS="$PKG_ROOT/tools"
