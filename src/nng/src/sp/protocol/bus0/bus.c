@@ -294,7 +294,6 @@ bus0_sock_send(void *arg, nni_aio *aio)
 
 	msg = nni_aio_get_msg(aio);
 	len = nni_msg_len(msg);
-	nni_aio_set_msg(aio, NULL);
 
 	if (s->raw) {
 		if (nni_msg_header_len(msg) >= sizeof(uint32_t)) {
@@ -306,10 +305,12 @@ bus0_sock_send(void *arg, nni_aio *aio)
 
 	nni_mtx_lock(&s->mtx);
 
-	if (!nni_aio_start(aio, NULL, NULL)) {
+	if ((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) &&
+	    !nni_aio_start(aio, NULL, NULL)) {
 		nni_mtx_unlock(&s->mtx);
 		return;
 	}
+	nni_aio_set_msg(aio, NULL);
 
 	if (nni_list_empty(&s->pipes)) {
 		BUMP_STAT(&s->stat_tx_nopipe);

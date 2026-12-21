@@ -872,6 +872,12 @@ SEXP rnng_test_hook(SEXP what, SEXP x, SEXP y) {
   case 7:
     nano_deprecate_reset();
     break;
+  case 8:
+#ifdef NNG_STATIC_LIB
+    return Rf_ScalarLogical(1);
+#else
+    return Rf_ScalarLogical(0);
+#endif
   }
 
   return R_NilValue;

@@ -66,6 +66,7 @@ extern void nni_aio_finish_msg(nni_aio *, nni_msg *);
 extern void nni_aio_finish_msg_sync(nni_aio *, nni_msg *);
 
 extern void nni_aio_abort(nni_aio *, nng_err);
+extern void nni_aio_abort_pending(nni_aio *, nng_err);
 
 extern void *nni_aio_get_prov_data(nni_aio *);
 extern void  nni_aio_set_prov_data(nni_aio *, void *);

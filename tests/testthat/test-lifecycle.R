@@ -47,6 +47,8 @@ test_that("live objects of every class survive explicit finalization and GC", {
       "srv$start()",
       "h <- ncurl_aio(srv$url, timeout = 60000L)",
       "sess <- ncurl_session(srv$url, timeout = 100L)",
+      # nng_fini() does not tolerate connections still being accepted
+      "msleep(500L)",
       "invisible(.Call(nanonext:::rnng_fini_priors))",
       "invisible(.Call(nanonext:::rnng_fini_priors))",
       "invisible(.Call(nanonext:::rnng_fini))",

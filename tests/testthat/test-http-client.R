@@ -119,6 +119,24 @@ test_that("HTTP aio cancellation returns error 20 unless completion wins", {
   expect_equal(srv$close(), 0L)
 })
 
+test_that("HTTP aio cancellation between transaction stages does not hang", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  srv <- http_server("http://127.0.0.1:0", handler("/", function(req) list(status = 200L)))
+  local_server_test_close(srv)
+  expect_equal(srv$start(), 0L)
+  cancelled <- logical(5000L)
+  for (i in seq_along(cancelled)) {
+    aio <- ncurl_aio(srv$url, timeout = 5000L)
+    for (j in seq_len(i %% 4000L)) NULL
+    stop_aio(aio)
+    cancelled[i] <- identical(as.integer(aio$status), 20L)
+    if (i %% 100L == 0L) run_event_loop(0L)
+  }
+  expect_true(all(cancelled))
+  expect_equal(srv$close(), 0L)
+})
+
 test_that("HTTP fixed-size fields truncate and stored headers follow NNG semantics", {
   skip_on_cran()
   skip_if_not_installed("later")
@@ -267,6 +285,7 @@ test_that("streaming responses survive partial writes and use default reasons", 
 
 test_that("HTTPS timeouts apply while the TLS handshake is stalled", {
   skip_on_cran()
+  skip_if_system_nng()
   port <- 20000L + sample.int(20000L, 1L)
   readyfile <- gsub("\\", "/", tempfile(), fixed = TRUE)
   script <- tempfile(fileext = ".R")

@@ -1,0 +1,84 @@
+# Release gate for nanonext 2.0.0: Windows IPC in both AF_UNIX configurations,
+# interoperability with NNG 1, and the unmodified CRAN mirai.
+on:
+  push:
+    branches: [nng-2.1]
+  workflow_dispatch:
+
+name: windows-release-gate.yaml
+
+permissions: read-all
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    name: R ${{ matrix.r }} (AF_UNIX ${{ matrix.afunix }})
+
+    strategy:
+      fail-fast: false
+      matrix:
+        r: ['release', '4.2']
+        afunix: ['auto', 'off']
+
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+      NOT_CRAN: true
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.r }}
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - name: Disable AF_UNIX
+        if: matrix.afunix == 'off'
+        shell: bash
+        run: |
+          perl -0777 -i -pe 's/__has_include\(<afunix\.h>\)/0/' src/nng/src/core/defs.h
+          grep -q '^#if 0$' src/nng/src/core/defs.h
+
+      - name: Install nanonext
+        shell: bash
+        run: R CMD INSTALL --preclean .
+
+      - name: Report AF_UNIX support
+        shell: Rscript {0}
+        run: |
+          library(nanonext)
+          s <- socket("pair")
+          res <- listen(s, paste0("unix://", tempfile()), fail = "none")
+          cat("unix:// result:", res, "\n")
+          if ("${{ matrix.afunix }}" == "off") stopifnot(res == 9L) else stopifnot(res %in% c(0L, 9L))
+
+      - name: Test nanonext
+        shell: bash
+        run: Rscript -e 'testthat::test_local(load_package = "installed")'
+
+      - name: Test interoperability with NNG 1
+        shell: bash
+        run: |
+          mkdir old-lib
+          Rscript -e 'install.packages("nanonext", lib = "old-lib", repos = "https://cloud.r-project.org", type = "binary")'
+          Rscript dev/release-gate/ipc-interop.R old-lib
+
+      - name: Check CRAN mirai
+        if: always()
+        shell: Rscript {0}
+        run: |
+          options(repos = "https://cloud.r-project.org")
+          tarball <- download.packages("mirai", ".", type = "source")[, 2L]
+          cat("Checking", tarball, "against nanonext", format(packageVersion("nanonext")), "\n")
+          rcmdcheck::rcmdcheck(
+            tarball,
+            args = c("--no-manual", "--ignore-vignettes"),
+            env = c(`_R_CHECK_FORCE_SUGGESTS_` = "false"),
+            error_on = "error"
+          )

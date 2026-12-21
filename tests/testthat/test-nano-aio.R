@@ -293,6 +293,15 @@ test_that("stop_aio keeps the natural result when completion wins", {
   expect_null(stop_aio(sent))
   expect_equal(sent$result, 0L)
   expect_identical(recv(rx, mode = "character", block = 5000L), "second")
+})
+
+test_that("stop_aio racing completion does not lose the message", {
+  skip_if_system_nng()
+  url <- sprintf("inproc://%s", random(8))
+  rx <- socket("pair", listen = url)
+  local_reap(rx)
+  tx <- socket("pair", dial = url)
+  local_reap(tx)
   for (i in seq_len(20L)) {
     expect_equal(send(tx, "race", mode = "raw", block = 5000L), 0L)
     raced <- recv_aio(rx, mode = "character", timeout = 5000L)

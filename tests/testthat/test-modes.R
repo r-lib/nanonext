@@ -128,3 +128,26 @@ test_that("compact sequences serialize without materializing their length", {
   expect_identical(length(y), length(x))
   expect_identical(y[c(1, 2, 2e9)], x[c(1, 2, 2e9)])
 })
+
+test_that("non-blocking sends and receives complete when possible", {
+  skip_if_system_nng()
+  for (proto in c("pair", "poly", "bus")) {
+    for (raw in c(FALSE, if (proto == "bus") TRUE)) {
+      url <- sprintf("inproc://%s", random(8))
+      a <- socket(proto, listen = url, raw = raw)
+      local_reap(a)
+      b <- socket(proto, dial = url, autostart = NA, raw = raw)
+      local_reap(b)
+      msleep(50L)
+      expect_equal(recv(b, mode = "raw", block = FALSE), 8L, ignore_attr = TRUE)
+      expect_equal(send(a, "default", mode = "raw"), 0L)
+      expect_identical(recv(b, mode = "character", block = 5000L), "default")
+      expect_equal(send(b, "nonblock", mode = "raw", block = FALSE), 0L)
+      msleep(50L)
+      expect_identical(recv(a, mode = "character", block = FALSE), "nonblock")
+      expect_equal(call_aio(send_aio(a, "zero", mode = "raw", timeout = 0L))$result, 0L)
+      msleep(50L)
+      expect_identical(call_aio(recv_aio(b, mode = "character", timeout = 0L))$data, "zero")
+    }
+  }
+})

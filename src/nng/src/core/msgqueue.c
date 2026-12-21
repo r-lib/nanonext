@@ -199,7 +199,10 @@ nni_msgq_aio_put(nni_msgq *mq, nni_aio *aio)
 {
 	nni_mtx_lock(&mq->mq_lock);
 
-	if (!nni_aio_start(aio, nni_msgq_cancel, mq)) {
+	if (((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) ||
+	        ((mq->mq_len >= mq->mq_cap) &&
+	            nni_list_empty(&mq->mq_aio_getq))) &&
+	    !nni_aio_start(aio, nni_msgq_cancel, mq)) {
 		nni_mtx_unlock(&mq->mq_lock);
 		return;
 	}
@@ -214,7 +217,9 @@ void
 nni_msgq_aio_get(nni_msgq *mq, nni_aio *aio)
 {
 	nni_mtx_lock(&mq->mq_lock);
-	if (!nni_aio_start(aio, nni_msgq_cancel, mq)) {
+	if (((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) ||
+	        ((mq->mq_len == 0) && nni_list_empty(&mq->mq_aio_putq))) &&
+	    !nni_aio_start(aio, nni_msgq_cancel, mq)) {
 		nni_mtx_unlock(&mq->mq_lock);
 		return;
 	}

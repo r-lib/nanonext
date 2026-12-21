@@ -262,27 +262,36 @@ int main() {
   else
     # A system libnng can pass the version and link checks yet have no TLS at
     # runtime: nng_tls_config_alloc() always exists, as an ENOTSUP stub if need
-    # be. Probe by running it -- any failure selects the bundled build.
+    # be. NNG 2.1.0 as released also fails every non-blocking send on bus and
+    # poly sockets (see tools/patch_nng.sh). Probe by running both -- any failure
+    # selects the bundled build.
     if echo "#include <nng/nng.h>
 int main(void) {
     nng_tls_config *cfg;
+    nng_socket sock;
     int rv;
     if (nng_init(NULL) != 0)
         return 1;
     rv = nng_tls_config_alloc(&cfg, NNG_TLS_MODE_CLIENT);
-    if (rv == 0)
+    if (rv == 0) {
         nng_tls_config_free(cfg);
+        rv = nng_bus0_open(&sock);
+    }
+    if (rv == 0) {
+        rv = nng_send(sock, &rv, sizeof(rv), NNG_FLAG_NONBLOCK);
+        nng_socket_close(sock);
+    }
     nng_fini();
     return rv != 0;
-}" | ${CC} ${NNG_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${NNG_SYS_LIBS} -o nano-tls-probe > /dev/null 2>&1 && \
+}" | ${CC} ${NNG_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${NNG_SYS_LIBS} -o nano-nng-probe > /dev/null 2>&1 && \
        LD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$LD_LIBRARY_PATH" DYLD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$DYLD_LIBRARY_PATH" \
-       ./nano-tls-probe > /dev/null 2>&1; then
+       ./nano-nng-probe > /dev/null 2>&1; then
       echo "Found 'libnng' $NNG_SYS_CFLAGS"
     else
       compile_nng=1
-      echo "System 'libnng' has no working TLS ... building from source"
+      echo "System 'libnng' lacks working TLS or non-blocking sends ... building from source"
     fi
-    rm -rf nano-tls-probe nano-tls-probe.dSYM
+    rm -rf nano-nng-probe nano-nng-probe.dSYM
   fi
 fi
 

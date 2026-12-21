@@ -13,8 +13,9 @@
 # longer matches upstream is fatal: revisit the rule rather than skip it.
 #
 # Sections:
-#   1. Compiler-warning fixes: narrowing casts, initialisations and a NULL
-#      guard so the bundled sources compile cleanly under strict diagnostics.
+#   1. Compiler-warning fixes: narrowing casts, initialisations and NULL
+#      guards so the bundled sources compile cleanly under strict diagnostics
+#      and UBSAN.
 #   2. Mbed TLS 3.x API: use the mbedtls_ssl_protocol_version interface rather
 #      than the deprecated major/minor version calls.
 #   3. Diagnostic-pragma removal: CRAN does not permit #pragma GCC/clang
@@ -26,16 +27,20 @@
 #   5. Windows AF_UNIX capability: define NNG_HAVE_UNIX_SOCKETS only when the
 #      toolchain provides <afunix.h>, so one static Makevars serves toolchains
 #      with and without it.
-#   6. Late aio abort: an abort that arrives after an operation has finished
-#      leaves its result alone, as nng_aio_abort() is documented to. Upstream
-#      otherwise overwrites the finished result, which drops (and leaks) a
-#      received message when cancellation races completion.
+#   6. Late aio abort: a public abort that arrives after an operation has
+#      finished leaves its result alone, as nng_aio_abort() is documented to.
+#      Upstream otherwise overwrites it, which drops (and leaks) a received
+#      message or connection when cancellation races completion. Likewise an
+#      HTTP transaction cancelled between its stages no longer runs on.
 #   7. TLS send cancellation: cancelling the send at the head of the queue
 #      also aborts the transport receive, as a send waiting on the handshake
 #      otherwise ignores its timeout until the peer closes the connection.
 #   8. Windows ipc:// named-pipe shim (transitional): keep ipc:// on named
 #      pipes, as in NNG 1, alongside winpipe://. Delete this section and
 #      re-vendor once mirai uses winpipe:// and requires nanonext >= 2.0.0.
+#   9. Non-blocking operations: try a zero-timeout send or receive on a message
+#      queue (pair1 poly and raw sockets) or bus socket before starting its aio,
+#      as NNG 1 and the other protocols do. Upstream always fails these.
 
 set -e
 
@@ -213,6 +218,13 @@ patch_perl supplemental/websocket/websocket.c '
   /status = \(uint16_t\) nni_http_get_status\(ws->http\);/ && !/= nni_http_get_status\(/
 '
 
+# An empty topic has a NULL buffer, which mem*() may not be passed (UBSAN).
+patch_perl sp/protocol/pubsub0/sub.c '
+  s/\t\tif \(memcmp\(topic->buf, buf, sz\) == 0\) \{/\t\tif ((sz == 0) || (memcmp(topic->buf, buf, sz) == 0)) {/g;
+' '
+  (() = /\t\tif \(\(sz == 0\) \|\| \(memcmp\(topic->buf, buf, sz\) == 0\)\) \{/g) == 2
+'
+
 # ---------------------------------------------------------------------------
 echo "2. Mbed TLS 3.x protocol-version API ..."
 
@@ -286,22 +298,50 @@ patch_perl core/defs.h '
 # ---------------------------------------------------------------------------
 echo "6. Late aio abort ..."
 
+# Providers chain operations on internal aios and rely on a late nni_aio_abort()
+# reaching the callback of a finished stage, so that still overwrites the result
+# unless the stage produced a message or connection, which would be orphaned.
 patch_perl core/aio.h '
   s/(\tbool         a_finishing;\n)(?!\tbool         a_done;)/$1\tbool         a_done;\n/;
+  s/(extern void nni_aio_abort\(nni_aio \*, nng_err\);\n)(?!extern void nni_aio_abort_pending)/$1extern void nni_aio_abort_pending(nni_aio *, nng_err);\n/;
 ' '
-  /\tbool         a_finishing;\n\tbool         a_done;\n/
+  /\tbool         a_finishing;\n\tbool         a_done;\n/ &&
+  /extern void nni_aio_abort\(nni_aio \*, nng_err\);\nextern void nni_aio_abort_pending\(nni_aio \*, nng_err\);\n/
 '
 patch_perl core/aio.c '
   s/(\taio->a_abort            = false;\n)(?!\taio->a_done)/$1\taio->a_done             = false;\n/;
   s/(\tstopped        = aio->a_stop;\n)(?!\taio->a_done)/$1\taio->a_done    = true;\n/;
   s/(?<!\t\taio->a_done = true;\n)(\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);)/\t\taio->a_done = true;\n$1/g;
-  s/(\t\tif \(fn == NULL)\) \{\n(\t\t\t[^\n]*\n)?(\t\t\taio->a_abort  = true;)/$1 \&\& !aio->a_done) {\n$2$3/;
+  s/\nvoid\nnni_aio_abort\(nni_aio \*aio, nng_err rv\)\n/\nstatic void\naio_abort(nni_aio *aio, nng_err rv, bool pending_only)\n/ unless /nni_aio_abort_pending/;
+  s/(\t\tif \(fn == NULL)\) \{\n((?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;)/$1 \&\&\n\t\t    !(aio->a_done \&\& (pending_only || aio->a_msg != NULL ||\n\t\t                       aio->a_outputs[0] != NULL))) {\n$2/;
+  s/(\t\tif \(fn != NULL\) \{\n\t\t\tfn\(aio, arg, rv\);\n\t\t\}\n\t\}\n\}\n)(?=(?:\n\/\/[^\n]*)*\n+static void\nnni_aio_finish_impl)/$1\nvoid\nnni_aio_abort(nni_aio *aio, nng_err rv)\n{\n\taio_abort(aio, rv, false);\n}\n\nvoid\nnni_aio_abort_pending(nni_aio *aio, nng_err rv)\n{\n\taio_abort(aio, rv, true);\n}\n/ unless /nni_aio_abort_pending/;
 ' '
   /\taio->a_abort            = false;\n\taio->a_done             = false;\n/ &&
   /\tstopped        = aio->a_stop;\n\taio->a_done    = true;\n/ &&
   (() = /\t\taio->a_done = true;\n\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);/g) == 3 &&
-  /\t\tif \(fn == NULL && !aio->a_done\) \{\n(?:\t\t\t[^\n]*\n)?\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/ &&
-  !/if \(fn == NULL\) \{\n(?:\t\t\t[^\n]*\n)?\t\t\taio->a_abort  = true;/
+  /\nstatic void\naio_abort\(nni_aio \*aio, nng_err rv, bool pending_only\)\n/ &&
+  /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(pending_only \|\| aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\)\) \{\n(?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/ &&
+  (() = /aio->a_abort  = true;/g) == 1 &&
+  /\nvoid\nnni_aio_abort\(nni_aio \*aio, nng_err rv\)\n\{\n\taio_abort\(aio, rv, false\);\n\}\n\nvoid\nnni_aio_abort_pending\(nni_aio \*aio, nng_err rv\)\n\{\n\taio_abort\(aio, rv, true\);\n\}\n/
+'
+patch_perl nng.c '
+  s/\tnni_aio_abort\(aio, err_code\);/\tnni_aio_abort_pending(aio, err_code);/;
+  s/\tnni_aio_abort\(aio, NNG_ECANCELED\);/\tnni_aio_abort_pending(aio, NNG_ECANCELED);/;
+' '
+  /\nnng_aio_abort\(nng_aio \*aio, nng_err err_code\)\n\{\n\tnni_aio_abort_pending\(aio, err_code\);\n\}/ &&
+  /\nnng_aio_cancel\(nng_aio \*aio\)\n\{\n\tnni_aio_abort_pending\(aio, NNG_ECANCELED\);\n\}/
+'
+
+# The abort of the current stage is lost if the provider is already completing
+# it, so the transaction records the cancellation for its next callback.
+patch_perl supplemental/http/http_client.c '
+  s/(\thttp_txn_state   state;\n)(?!\tnng_err)/$1\tnng_err          err;\n/;
+  s/(\tif \(\(rv = nni_aio_result\(&txn->aio\)\)) != NNG_OK\) \{/$1 == NNG_OK) {\n\t\trv = txn->err;\n\t}\n\tif (rv != NNG_OK) {/;
+  s/(\tif \(nni_aio_list_active\(aio\)\) \{\n)(\t\tnni_aio_abort\(&txn->aio, rv\);)/$1\t\ttxn->err = rv;\n$2/;
+' '
+  /\thttp_txn_state   state;\n\tnng_err          err;\n/ &&
+  /\tif \(\(rv = nni_aio_result\(&txn->aio\)\) == NNG_OK\) \{\n\t\trv = txn->err;\n\t\}\n\tif \(rv != NNG_OK\) \{\n\t\thttp_txn_finish_aios\(txn, rv\);/ &&
+  /\tif \(nni_aio_list_active\(aio\)\) \{\n\t\ttxn->err = rv;\n\t\tnni_aio_abort\(&txn->aio, rv\);/
 '
 
 # ---------------------------------------------------------------------------
@@ -336,5 +376,25 @@ for f in platform/windows/win_ipcdial.c platform/windows/win_ipclisten.c; do
     (() = /strcmp\(url->u_scheme, "winpipe"\)/g) == 1
   '
 done
+
+# ---------------------------------------------------------------------------
+echo "9. Non-blocking operations ..."
+
+# nni_aio_start() fails a zero-timeout aio, so it is only called when the
+# operation cannot complete at once.
+patch_perl core/msgqueue.c '
+  s/(\nnni_msgq_aio_put\([^\n]*\n\{\n\tnni_mtx_lock\(&mq->mq_lock\);\n\n?)\tif \(!nni_aio_start\(aio, nni_msgq_cancel, mq\)\) \{/$1\tif (((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) ||\n\t        ((mq->mq_len >= mq->mq_cap) \&\&\n\t            nni_list_empty(&mq->mq_aio_getq))) \&\&\n\t    !nni_aio_start(aio, nni_msgq_cancel, mq)) {/;
+  s/(\nnni_msgq_aio_get\([^\n]*\n\{\n\tnni_mtx_lock\(&mq->mq_lock\);\n\n?)\tif \(!nni_aio_start\(aio, nni_msgq_cancel, mq\)\) \{/$1\tif (((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) ||\n\t        ((mq->mq_len == 0) \&\& nni_list_empty(&mq->mq_aio_putq))) \&\&\n\t    !nni_aio_start(aio, nni_msgq_cancel, mq)) {/;
+' '
+  (() = /\tif \(\(\(nni_aio_get_timeout\(aio\) != NNG_DURATION_ZERO\) \|\|\n/g) == 2 &&
+  (() = /nni_aio_start\(/g) == 2 && !/\tif \(!nni_aio_start\(/
+'
+patch_perl sp/protocol/bus0/bus.c '
+  s/(\tlen = nni_msg_len\(msg\);\n)\tnni_aio_set_msg\(aio, NULL\);\n/$1/;
+  s/\tif \(!nni_aio_start\(aio, NULL, NULL\)\) \{\n(\t\tnni_mtx_unlock\(&s->mtx\);\n\t\treturn;\n\t\}\n)/\tif ((nni_aio_get_timeout(aio) != NNG_DURATION_ZERO) \&\&\n\t    !nni_aio_start(aio, NULL, NULL)) {\n$1\tnni_aio_set_msg(aio, NULL);\n/;
+' '
+  /\tlen = nni_msg_len\(msg\);\n\n\tif \(s->raw\)/ &&
+  /\tif \(\(nni_aio_get_timeout\(aio\) != NNG_DURATION_ZERO\) &&\n\t    !nni_aio_start\(aio, NULL, NULL\)\) \{\n\t\tnni_mtx_unlock\(&s->mtx\);\n\t\treturn;\n\t\}\n\tnni_aio_set_msg\(aio, NULL\);\n/
+'
 
 echo "=== patch_nng.sh complete ==="
