@@ -21,7 +21,7 @@ test_that("condition variables, contexts, serialization, and pub/sub work togeth
   expect_equal(stat(rep, "dialers"), 1)
   expect_equal(stat(rep, "protocol"), "rep")
   expect_null(stat(rep, "nonexistentstat"))
-  expect_type(stat(rep, "name"), "character")
+  expect_type(stat(rep, "protocol"), "character")
   expect_equal(stat(rep, "listeners"), 1)
   expect_s3_class(req$opt("req:resend-time", 1000), "nano")
   expect_equal(req$opt("req:resend-time"), 1000L)

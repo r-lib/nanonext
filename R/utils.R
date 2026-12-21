@@ -116,8 +116,7 @@ random <- function(n = 1L, convert = TRUE) .Call(rnng_random, n, convert)
 #'
 #' @return A named character vector of length 7, comprising:
 #'  \itemize{
-#'     \item `scheme` - the URL scheme, such as "http" or "inproc" (always lower
-#'     case).
+#'     \item `scheme` - the URL scheme, such as "http" or "inproc".
 #'     \item `userinfo` - the username and password (if supplied in the URL
 #'     string).
 #'     \item `hostname` - the name of the host.
@@ -129,6 +128,12 @@ random <- function(n = 1L, convert = TRUE) .Call(rnng_random, n, convert)
 #'     URL.
 #'  }
 #'  Values that cannot be determined are represented by an empty string `""`.
+#'
+#' @details The scheme must be supplied in lower case and be known to NNG. This
+#'   includes all those used by [transports], as well as common others such as
+#'   "http", "https", "file", "ftp" and "ssh". An unknown scheme results in error
+#'   9 ('Not supported'). An abbreviated scheme is completed to the first known
+#'   scheme that matches, and hence an empty scheme is returned as "http".
 #'
 #' @examples
 #' parse_url("https://user:password@w3.org:8080/type/path?q=info#intro")

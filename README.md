@@ -124,9 +124,10 @@ install.packages("nanonext", repos = "https://r-lib.r-universe.dev")
 
 #### Linux / Mac / Solaris
 
-Uses a system ‘libnng’ \>= v1.12.3 and ‘libmbedtls’ v3.x if present,
-otherwise compiles the bundled sources (libnng v1.12.3, libmbedtls
-v3.6.5) directly into the package - requiring only a C compiler.
+Requires R \>= 4.2. Uses a system ‘libnng’ \>= v2.1.0 and ‘libmbedtls’
+v3.6 if present, otherwise compiles the bundled sources (libnng v2.1.0,
+libmbedtls v3.6.5) directly into the package - requiring only a C
+compiler.
 
 Recommended: Let the package compile bundled libraries for optimal
 performance:
@@ -141,8 +142,8 @@ libmbedtls-devel. Set `INCLUDE_DIR` and `LIB_DIR` for custom locations.
 
 #### Windows
 
-Requires Rtools. The bundled libraries are compiled directly by Rtools -
-no additional tools are needed.
+Requires R \>= 4.2 (64-bit) with Rtools42 or newer. The bundled libraries
+are compiled directly by Rtools - no additional tools are needed.
 
 ### Links
 

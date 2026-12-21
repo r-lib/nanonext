@@ -91,7 +91,7 @@ The following communications transports may be used:
 \itemize{
 \item Inproc (in-process) - url: 'inproc://'
 \item IPC (inter-process communications) - url: 'ipc://' (or 'abstract://'
-on Linux)
+on Linux, 'winpipe://' on Windows)
 \item TCP and TLS over TCP - url: 'tcp://' and 'tls+tcp://'
 \item WebSocket and TLS over WebSocket - url: 'ws://' and 'wss://'
 }

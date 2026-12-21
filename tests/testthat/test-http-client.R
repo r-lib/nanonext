@@ -1,5 +1,3 @@
-test_hook <- function(what, x = NULL, y = NULL) .Call(nanonext:::rnng_test_hook, what, x, y)
-
 local_echo_server <- function(env = parent.frame()) {
   pidfile <- gsub("\\", "/", tempfile(), fixed = TRUE)
   urlfile <- gsub("\\", "/", tempfile(), fixed = TRUE)

@@ -253,13 +253,6 @@ test_that("socket and endpoint options map onto NNG 2 accessors", {
   sock <- socket("pair")
   local_reap(sock)
   expect_equal(opt(sock, "recv-size-max"), 0L)
-  expect_identical(opt(sock, "socket-name"), as.character(attr(sock, "id")))
-  expect_identical(stat(sock, "name"), opt(sock, "socket-name"))
-  opt(sock, "socket-name") <- strrep("n", 63L)
-  expect_identical(opt(sock, "socket-name"), strrep("n", 63L))
-  expect_identical(stat(sock, "name"), strrep("n", 63L))
-  expect_snapshot(error = TRUE, opt(sock, "socket-name") <- strrep("n", 64L))
-  expect_snapshot(error = TRUE, opt(sock, "socket-name") <- NULL)
   expect_type(opt(sock, "recv-fd"), "integer")
   expect_type(opt(sock, "send-fd"), "integer")
   expect_false(opt(sock, "raw"))
@@ -271,6 +264,8 @@ test_that("socket and endpoint options map onto NNG 2 accessors", {
   lis <- sock$listener[[1L]]
   opt(lis, "tcp-nodelay") <- TRUE
   expect_true(opt(lis, "tcp-nodelay"))
+  opt(sock, "recv-size-max") <- 100L
+  expect_equal(opt(lis, "recv-size-max"), 0L)
   expect_equal(start(lis), 0L)
   port <- opt(lis, "bound-port")
   expect_type(port, "integer")
@@ -287,14 +282,39 @@ test_that("socket and endpoint options map onto NNG 2 accessors", {
   expect_equal(suppressWarnings(listen(sock, "tcp://*:0", fail = "none")), 15L)
 })
 
+test_that("socket names are deprecated but preserved", {
+  sock <- socket("pair")
+  local_reap(sock)
+  id <- as.character(attr(sock, "id"))
+  test_hook(7L)
+  expect_snapshot(name <- opt(sock, "socket-name"))
+  expect_identical(name, id)
+  expect_no_warning(expect_identical(stat(sock, "name"), id))
+  test_hook(7L)
+  expect_warning(name <- stat(sock, "name"), "socket names")
+  expect_identical(name, id)
+  test_hook(7L)
+  expect_warning(opt(sock, "socket-name") <- strrep("n", 63L), "socket names")
+  expect_identical(opt(sock, "socket-name"), strrep("n", 63L))
+  expect_identical(stat(sock, "name"), strrep("n", 63L))
+  expect_snapshot(error = TRUE, opt(sock, "socket-name") <- strrep("n", 64L))
+  expect_snapshot(error = TRUE, opt(sock, "socket-name") <- NULL)
+})
+
 test_that("the legacy tcp-bound-port option warns once and maps to bound-port", {
   sock <- socket("pair", listen = "tcp://127.0.0.1:0")
   local_reap(sock)
   lis <- sock$listener[[1L]]
-  port <- opt(lis, "bound-port")
+  test_hook(7L)
+  expect_no_warning(port <- opt(lis, "bound-port"))
   expect_snapshot(legacy <- opt(lis, "tcp-bound-port"))
   expect_identical(legacy, port)
   expect_no_warning(expect_identical(opt(lis, "tcp-bound-port"), port))
+  test_hook(7L)
+  expect_warning(expect_error(opt(lis, "tcp-bound-port") <- 1L, "Incorrect type"), "bound-port")
+  expect_equal(dial(sock, url = opt(lis, "url"), autostart = FALSE), 0L)
+  test_hook(7L)
+  expect_no_warning(expect_error(opt(sock$dialer[[1L]], "tcp-bound-port"), "Not supported"))
 })
 
 test_that("WebSocket endpoints use named headers and reject header blocks", {

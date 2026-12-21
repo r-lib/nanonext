@@ -398,6 +398,13 @@ extern nng_mtx *nano_aio_mtx;
 extern int nano_forked;
 extern nng_mtx *nano_dev_mtx;
 extern nano_lib_state_t nano_lib_state;
+
+typedef enum nano_deprecation_e {
+  NANO_DEPRECATED_BOUND_PORT,
+  NANO_DEPRECATED_SOCKET_NAME,
+  NANO_DEPRECATED_COUNT
+} nano_deprecation;
+
 extern int nano_test_device_mode;
 extern size_t nano_test_write_cap;
 
@@ -486,7 +493,8 @@ SEXP nano_listener_url(nng_listener, SEXP);
 const char *nano_http_reason(const int);
 int nano_socket_open(nano_socket **, int (*)(nng_socket *));
 void nano_socket_release(nano_socket *);
-void nano_deprecate(int, const char *);
+void nano_deprecate(nano_deprecation);
+void nano_deprecate_reset(void);
 SEXP nano_lib_harness(const int);
 SEXP nano_http_session_edit(SEXP, SEXP);
 SEXP nano_http_client_probe(SEXP);

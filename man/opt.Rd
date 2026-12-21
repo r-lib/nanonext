@@ -36,12 +36,20 @@ To get or set options on a Listener or Dialer attached to a Socket or nano
 object, pass in the objects directly via for example \verb{$listener[[1]]} for the
 first Listener.
 
+Options set on a socket never change dialers or listeners that already exist.
+'reconnect-time-min', 'reconnect-time-max' and 'recv-size-max' are copied
+from the socket when a dialer or listener is created. Transport-specific
+options, such as 'tcp-nodelay' and 'tcp-keepalive', cannot be set on a socket
+(error 9, 'Not supported'): set these on a dialer or listener before it is
+started. Options on a Stream are read-only, and setting any option on one also
+returns error 9.
+
 Some options are only meaningful or supported in certain contexts; for
 example there is no single meaningful address for a socket, since sockets can
 have multiple dialers and endpoints associated with them.
 
 For an authoritative guide please refer to the online documentation for the
-NNG library at \url{https://nng.nanomsg.org/man/}.
+NNG library at \url{https://nng.nanomsg.org/ref/}.
 }
 \section{Serialization}{
 
@@ -86,14 +94,14 @@ listeners.
 
 This is the maximum message size that the will be accepted from a remote
 peer. If a peer attempts to send a message larger than this, then the
-message will be discarded. If the value of this is zero, then no limit on
-message sizes is enforced. This option exists to prevent certain kinds of
-denial-of-service attacks, where a malicious agent can claim to want to
-send an extraordinarily large message, without sending any data. This
-option can be set for the socket, but may be overridden for on a per-dialer
-or per-listener basis. NOTE: Applications on hostile networks should set
-this to a non-zero value to prevent denial-of-service attacks. NOTE: Some
-transports may have further message size restrictions.
+message will be discarded. If the value of this is zero (the default),
+then no limit on message sizes is enforced. This option exists to prevent
+certain kinds of denial-of-service attacks, where a malicious agent can
+claim to want to send an extraordinarily large message, without sending
+any data. This option can be set for the socket, but may be overridden for
+on a per-dialer or per-listener basis. NOTE: Applications on hostile
+networks should set this to a non-zero value to prevent denial-of-service
+attacks. NOTE: Some transports may have further message size restrictions.
 
 \item 'recv-buffer' (type 'int')
 
@@ -141,15 +149,18 @@ with poll(), select(), or WSAPoll() on Windows, and similar functions.
 
 \item 'socket-name' (type 'string')
 
-This is the socket name. By default this is a string corresponding to the
-value of the socket. The string must fit within 64-bytes, including the
-terminating NUL byte. The value is intended for application use, and is not
-used for anything in the library itself.
+Deprecated: this option will be removed in a future major release. Keep
+track of names in R instead. This is the socket name. By default this is a
+string corresponding to the value of the socket. The string must fit
+within 64-bytes, including the terminating NUL byte. The value is intended
+for application use, and is not used for anything in the library itself.
 
 \item 'url' (type 'string')
 
 This read-only option is used on a listener or dialer to obtain the URL
-with which it was configured.
+with which it was configured, in canonical form: a port that is the default
+for the scheme is omitted. Once a listener using port 0 has started, this
+contains the actual port.
 
 }
 }
@@ -237,27 +248,29 @@ dead peers on an otherwise quiescent network. Second, it can be used to
 keep connection table entries in NAT and other middleware from expiring due
 to lack of activity.
 
+\item 'bound-port' (type 'int')
+
+(TCP, TLS and WebSocket transports) Local TCP port number. This is used on
+a listener, and is intended to be used after starting the listener in
+combination with a wildcard (0) local port. This determines the actual
+ephemeral port that was selected and bound. The value is provided as an
+integer, but only the low order 16 bits will be set, and is in native byte
+order for convenience.
+
 \item 'tcp-bound-port' (type 'int')
 
-(TCP transport) Local TCP port number. This is used on a listener, and is
-intended to be used after starting the listener in combination with a
-wildcard (0) local port. This determines the actual ephemeral port that was
-selected and bound. The value is provided as an integer, but only the low
-order 16 bits will be set, and is in native byte order for convenience.
+Deprecated: this alias of 'bound-port' for listeners will be removed in a
+future major release.
 
-\item 'ws:request-headers' (type 'string')
+\item 'ws:header:NAME' (type 'string')
 
-(WebSocket transport) Concatenation of multiple lines terminated by CRLF
-sequences, that can be used to add further headers to the HTTP request sent
-when connecting. This option can be set on dialers, and must be done before
-the transport is started.
-
-\item 'ws:response-headers' (type 'string')
-
-(WebSocket transport) Concatenation of multiple lines terminated by CRLF
-sequences, that can be used to add further headers to the HTTP response
-sent when connecting. This option can be set on listeners, and must be done
-before the transport is started.
+(WebSocket transport) The value of the single HTTP header NAME, for
+example 'ws:header:Authorization'. Set this on a dialer to add a header to
+the HTTP request sent when connecting, or on a listener to add a header to
+the HTTP response, in both cases before it is started. Get this on a Stream
+to obtain a header received from the peer. This replaces the
+'ws:request-headers' and 'ws:response-headers' options, which are no longer
+supported and return error 9 ('Not supported').
 
 \item 'ws:request-uri' (type 'string')
 

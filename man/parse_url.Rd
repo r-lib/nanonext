@@ -12,8 +12,7 @@ parse_url(url)
 \value{
 A named character vector of length 7, comprising:
 \itemize{
-\item \code{scheme} - the URL scheme, such as "http" or "inproc" (always lower
-case).
+\item \code{scheme} - the URL scheme, such as "http" or "inproc".
 \item \code{userinfo} - the username and password (if supplied in the URL
 string).
 \item \code{hostname} - the name of the host.
@@ -28,6 +27,13 @@ Values that cannot be determined are represented by an empty string \code{""}.
 }
 \description{
 Parses a character string containing an RFC 3986 compliant URL as per NNG.
+}
+\details{
+The scheme must be supplied in lower case and be known to NNG. This
+includes all those used by \link{transports}, as well as common others such as
+"http", "https", "file", "ftp" and "ssh". An unknown scheme results in error
+9 ('Not supported'). An abbreviated scheme is completed to the first known
+scheme that matches, and hence an empty scheme is returned as "http".
 }
 \examples{
 parse_url("https://user:password@w3.org:8080/type/path?q=info#intro")

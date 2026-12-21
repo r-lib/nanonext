@@ -294,13 +294,27 @@ void tls_finalizer(SEXP xptr) {
 
 }
 
-void nano_deprecate(const int which, const char *msg) {
+static int nano_deprecate_warned[NANO_DEPRECATED_COUNT];
 
-  static int warned[2] = {0, 0};
-  if (!warned[which]) {
-    warned[which] = 1;
-    Rf_warningcall(R_NilValue, "%s", msg);
+void nano_deprecate(const nano_deprecation which) {
+
+  static const char *msg[NANO_DEPRECATED_COUNT] = {
+    [NANO_DEPRECATED_BOUND_PORT] =
+      "option 'tcp-bound-port' is deprecated and will be removed in a future major release: use 'bound-port' instead",
+    [NANO_DEPRECATED_SOCKET_NAME] =
+      "socket names (option 'socket-name' and statistic 'name') are deprecated and will be removed in a future major release: keep track of names in R instead"
+  };
+
+  if (!nano_deprecate_warned[which]) {
+    nano_deprecate_warned[which] = 1;
+    Rf_warningcall(R_NilValue, "%s", msg[which]);
   }
+
+}
+
+void nano_deprecate_reset(void) {
+
+  memset(nano_deprecate_warned, 0, sizeof(nano_deprecate_warned));
 
 }
 

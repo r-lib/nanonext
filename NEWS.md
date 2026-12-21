@@ -1,10 +1,45 @@
 # nanonext (development version)
 
+This is a major release that moves to NNG 2. Mbed TLS is retained for secure connections, and the maximum receive size remains unlimited by default.
+
 #### Breaking changes
+
+Requirements:
 
 * Requires R >= 4.2. On Windows, only 64-bit UCRT builds (Rtools42 or newer) are supported.
 * Bundles NNG 2.1.0, and a system 'libnng' is used only if it is version 2.1.0 or newer.
 * A system 'libmbedtls' is used only if it is version 3.6 and provides the SSL cookie module, which NNG 2.1 requires. The bundled Mbed TLS now includes this module.
+
+Sockets, options and URLs:
+
+* Transport options such as 'tcp-nodelay' and 'tcp-keepalive' can no longer be set on a socket, and return error 9 ('Not supported'). Create the dialer or listener with `autostart = FALSE` and set the option on it before starting.
+* Setting 'reconnect-time-min', 'reconnect-time-max' or 'recv-size-max' on a socket no longer changes its existing dialers and listeners. Set these before creating the dialer or listener, or on it directly.
+* Options can no longer be set on a Stream, and return error 9.
+* The 'ws:request-headers' and 'ws:response-headers' options are removed, and return error 9. Instead, set 'ws:header:NAME' on a dialer (for request headers) or listener (for response headers) before it is started, or get it on a Stream to obtain a received header. `stream(headers = )` continues to set the request headers of a client connection.
+* The 'url' option and statistic omit a port that is the default for the scheme, e.g. port 80 for 'ws://'.
+* `parse_url()` returns error 9 for unknown or upper case schemes, and completes an abbreviated or empty scheme to the first one that matches (an empty scheme becomes 'http').
+* `dial()`, `listen()` and `socket()` return error 9 instead of 3 for a URL with an unknown or missing scheme.
+* The wildcard host `*` is not accepted, e.g. use 'tcp://:5555' instead of 'tcp://*:5555'. A dial URL can no longer specify a local address, and 'abstract://' URLs must include a name.
+* `device_aio()` takes ownership of its sockets once started. Stop a device using `stop_aio()`, which also closes the sockets. `close()` on a socket returns error 4 while the device is running, and error 7 after it has stopped.
+* `pipe_notify()` signals the removal of a pipe only if the notification was set up before that pipe was added.
+
+HTTP:
+
+* The following are now truncated without error: HTTP methods over 31 bytes, `handler()` paths over 1023 bytes, and 'Content-Type', 'Content-Length' and request 'Host' headers over 127, 23 and 259 bytes respectively. Handlers that are the same after truncation conflict.
+* `ncurl()`, `ncurl_aio()` and `ncurl_session()` return error 15 for hostnames over 253 bytes.
+* The 'Host' header received by a server handler is always a single value (the last received), and comes first.
+
+#### Windows IPC
+
+* 'winpipe://' explicitly selects named pipes. 'ipc://' continues to use named pipes for this release, and both interoperate with applications using 'ipc://' under NNG 1 (nanonext 1.x), which do not recognise 'winpipe://'.
+* A later release will change 'ipc://' to use UNIX domain sockets, as NNG 2 does. Use 'winpipe://' if you require named pipes.
+* 'unix://' uses UNIX domain sockets on Windows build 17063 or later, where supported by the toolchain, and otherwise returns error 9.
+
+#### Deprecations
+
+* The 'tcp-bound-port' option for listeners is deprecated in favour of the new 'bound-port'.
+* Socket names, i.e. the 'socket-name' option and the 'name' statistic of a socket, are deprecated. Keep track of names in R instead.
+* Both continue to work, with a warning once per session, and will be removed in a future major release.
 
 #### Updates
 

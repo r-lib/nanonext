@@ -161,22 +161,6 @@
 # socket and endpoint options map onto NNG 2 accessors
 
     Code
-      opt(sock, "socket-name") <- strrep("n", 64L)
-    Condition
-      Error in `opt<-`:
-      ! 3 | Invalid argument
-
----
-
-    Code
-      opt(sock, "socket-name") <- NULL
-    Condition
-      Error in `opt<-`:
-      ! 3 | Invalid argument
-
----
-
-    Code
       opt(sock, "raw") <- TRUE
     Condition
       Error in `opt<-`:
@@ -197,6 +181,30 @@
     Condition
       Error in `opt<-`:
       ! 24 | Read only resource
+
+# socket names are deprecated but preserved
+
+    Code
+      name <- opt(sock, "socket-name")
+    Condition
+      Warning:
+      socket names (option 'socket-name' and statistic 'name') are deprecated and will be removed in a future major release: keep track of names in R instead
+
+---
+
+    Code
+      opt(sock, "socket-name") <- strrep("n", 64L)
+    Condition
+      Error in `opt<-`:
+      ! 3 | Invalid argument
+
+---
+
+    Code
+      opt(sock, "socket-name") <- NULL
+    Condition
+      Error in `opt<-`:
+      ! 3 | Invalid argument
 
 # the legacy tcp-bound-port option warns once and maps to bound-port
 

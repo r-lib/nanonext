@@ -337,3 +337,43 @@ test_that("WebSocket on_open receives the complete stored request headers", {
   )
   expect_equal(srv$close(), 0L)
 })
+test_that("named header options apply to requests, responses and established streams", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  requests <- list()
+  srv <- http_server(
+    "http://127.0.0.1:0",
+    handler_ws("/ws", function(ws, data) NULL, on_open = function(ws, req) requests <<- c(requests, list(req)))
+  )
+  local_websocket_test_close(srv)
+  expect_equal(srv$start(), 0L)
+  url <- paste0(sub("^http", "ws", srv$url), "/ws")
+
+  s <- stream(dial = url, headers = c(`X-Test` = "stream"))
+  local_websocket_test_close(s)
+  expect_identical(opt(s, "ws:header:upgrade"), "websocket")
+  expect_error(opt(s, "ws:header:X-Test"), "Entry not found")
+  expect_error(opt(s, "ws:response-headers"), "Not supported")
+  run_until(\() length(requests) == 1L)
+  expect_identical(requests[[1L]]$headers[["X-Test"]], "stream")
+
+  sock <- socket("pair")
+  local_reap(sock)
+  expect_equal(listen(sock, "ws://127.0.0.1:0/sp", autostart = FALSE), 0L)
+  lis <- sock$listener[[1L]]
+  opt(lis, "ws:header:X-Test") <- "listener"
+  expect_equal(start(lis), 0L)
+  hostport <- sprintf("127.0.0.1:%d", opt(lis, "bound-port"))
+  raw <- stream(dial = paste0("tcp://", hostport), buffer = 8192L)
+  local_websocket_test_close(raw)
+  request <- c(
+    "GET /sp HTTP/1.1", paste("Host:", hostport), "Upgrade: websocket", "Connection: Upgrade",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Protocol: pair.sp.nanomsg.org"
+  )
+  expect_equal(send(raw, paste0(paste(request, collapse = "\r\n"), "\r\n\r\n"), block = 2000L), 0L)
+  response <- recv(raw, mode = "character", block = 2000L)
+  expect_type(response, "character")
+  expect_match(response, "\r\nX-Test: listener\r\n", fixed = TRUE)
+  expect_equal(srv$close(), 0L)
+})

@@ -51,6 +51,17 @@
 #' configuration to validate server certificates. See [tls_config()] for
 #' details.
 #'
+#' @section HTTP Limits:
+#'
+#' A hostname longer than 253 bytes results in error 15 ('Address invalid').
+#' Values longer than the following are truncated without error: 31 bytes for
+#' `method`, and for headers, 127 bytes for 'Content-Type', 23 bytes for
+#' 'Content-Length' and 259 bytes for a request 'Host'.
+#'
+#' Response headers which are repeated are combined in order as a single value,
+#' separated by `", "`. The exceptions are 'Content-Type' and 'Content-Length',
+#' which take the last value received.
+#'
 #' @seealso [ncurl_aio()] for asynchronous http requests; [ncurl_session()] for
 #'   persistent connections.
 #'
@@ -113,6 +124,7 @@ ncurl <- function(
 #'   vector if FALSE (use [writeBin()] to save as a file).
 #'
 #' @inheritSection ncurl Public Internet HTTPS
+#' @inheritSection ncurl HTTP Limits
 #'
 #' @section Promises:
 #'
@@ -189,6 +201,7 @@ ncurl_aio <- function(
 #'   an 'errorValue'.
 #'
 #' @inheritSection ncurl Public Internet HTTPS
+#' @inheritSection ncurl HTTP Limits
 #'
 #' @seealso [ncurl()] for synchronous http requests; [ncurl_aio()] for
 #'   asynchronous http requests.

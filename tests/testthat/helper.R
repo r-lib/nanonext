@@ -21,6 +21,8 @@ local_preserve_seed <- function(envir = parent.frame()) {
   invisible(old_seed)
 }
 
+test_hook <- function(what, x = NULL, y = NULL) .Call(nanonext:::rnng_test_hook, what, x, y)
+
 local_reap <- function(x, env = parent.frame()) {
   force(x)
   defer(reap(x), env)

@@ -34,7 +34,7 @@ test_that("synchronous dialing completes before socket closure", {
 })
 test_that("raw and serialized messages round-trip intact across transports", {
   ipc_url <- if (.Platform$OS.type == "windows") {
-    sprintf("ipc://nanonext-msg-%s", random(8))
+    sprintf("winpipe://nanonext-msg-%s", random(8))
   } else {
     sprintf("ipc://%s", tempfile())
   }
@@ -66,6 +66,40 @@ test_that("raw and serialized messages round-trip intact across transports", {
       expect_identical(call_aio(r)$data, o)
     }
   }
+})
+test_that("ipc:// and winpipe:// share named pipes on Windows", {
+  if (.Platform$OS.type != "windows") {
+    sock <- socket("pair")
+    local_reap(sock)
+    expect_equal(listen(sock, "winpipe://nanonext", fail = "none"), 9L)
+    skip("named pipes are Windows only")
+  }
+  for (schemes in list(c("ipc", "ipc"), c("ipc", "winpipe"), c("winpipe", "ipc"))) {
+    name <- sprintf("nanonext-pipe-%s", random(8))
+    s1 <- socket("pair", listen = sprintf("%s://%s", schemes[1L], name))
+    local_reap(s1)
+    s2 <- socket("pair")
+    local_reap(s2)
+    expect_equal(dial(s2, sprintf("%s://%s", schemes[2L], name), autostart = NA), 0L)
+    expect_equal(send(s1, schemes, block = 2000), 0L)
+    expect_identical(recv(s2, block = 2000), schemes)
+    expect_equal(send(s2, name, block = 2000), 0L)
+    expect_identical(recv(s1, block = 2000), name)
+    expect_identical(opt(s1$listener[[1L]], "url"), sprintf("%s://%s", schemes[1L], name))
+  }
+})
+test_that("unix:// uses UNIX domain sockets where the build supports them", {
+  url <- sprintf("unix://%s", tempfile())
+  s1 <- socket("pair")
+  local_reap(s1)
+  res <- listen(s1, url, fail = "none")
+  if (.Platform$OS.type == "windows" && res == 9L) skip("AF_UNIX unavailable")
+  expect_equal(res, 0L)
+  s2 <- socket("pair")
+  local_reap(s2)
+  expect_equal(dial(s2, url, autostart = NA), 0L)
+  expect_equal(send(s1, "unix", block = 2000), 0L)
+  expect_identical(recv(s2, block = 2000), "unix")
 })
 test_that("serialized requests carry the context header and payload intact", {
   url <- sprintf("inproc://%s", random(8))

@@ -283,10 +283,10 @@ static int nano_unknown_or(const int probe, const int xc) {
   return probe ? probe : xc;
 }
 
-static const char *nano_endpoint_opt(const char *op) {
+static const char *nano_listener_opt(const char *op) {
 
   if (!strcmp(op, "tcp-bound-port")) {
-    nano_deprecate(0, "option 'tcp-bound-port' is deprecated and will be removed in a future major release: use 'bound-port' instead");
+    nano_deprecate(NANO_DEPRECATED_BOUND_PORT);
     return NNG_OPT_BOUND_PORT;
   }
   return op;
@@ -346,6 +346,7 @@ SEXP rnng_set_opt(SEXP object, SEXP opt, SEXP value) {
     } else if ((sub = nano_sub_op(op))) {
       xc = nano_subscribe_value(&sock, NULL, sub, value);
     } else if (!strcmp(op, "socket-name")) {
+      nano_deprecate(NANO_DEPRECATED_SOCKET_NAME);
       xc = nano_set_socket_name(ns, value);
     } else if (nano_readonly_socket_opt(op)) {
       switch (typ) {
@@ -425,7 +426,7 @@ SEXP rnng_set_opt(SEXP object, SEXP opt, SEXP value) {
   } else if (!NANO_PTR_CHECK(object, nano_ListenerSymbol)) {
 
     nng_listener *list = (nng_listener *) NANO_PTR(object);
-    op = nano_endpoint_opt(op);
+    op = nano_listener_opt(op);
     if (!strcmp(op, "url")) {
       switch (typ) {
       case NILSXP: case STRSXP: case REALSXP: case INTSXP: case LGLSXP: break;
@@ -460,7 +461,6 @@ SEXP rnng_set_opt(SEXP object, SEXP opt, SEXP value) {
   } else if (!NANO_PTR_CHECK(object, nano_DialerSymbol)) {
 
     nng_dialer *dial = (nng_dialer *) NANO_PTR(object);
-    op = nano_endpoint_opt(op);
     if (!strcmp(op, "url")) {
       switch (typ) {
       case NILSXP: case STRSXP: case REALSXP: case INTSXP: case LGLSXP: break;
@@ -541,6 +541,7 @@ static SEXP nano_socket_opt(nano_socket *ns, const char *op, int *xc) {
   const char *str;
 
   if (!strcmp(op, "socket-name")) {
+    nano_deprecate(NANO_DEPRECATED_SOCKET_NAME);
     if ((*xc = nng_socket_raw(ns->sock, &b))) return R_NilValue;
     return Rf_mkString(ns->name);
   }
@@ -635,7 +636,7 @@ SEXP rnng_get_opt(SEXP object, SEXP opt) {
   } else if (!NANO_PTR_CHECK(object, nano_ListenerSymbol)) {
 
     nng_listener *list = (nng_listener *) NANO_PTR(object);
-    op = nano_endpoint_opt(op);
+    op = nano_listener_opt(op);
     if (!strcmp(op, "url")) {
       const nng_url *up;
       if ((xc = nng_listener_get_url(*list, &up)))
@@ -658,7 +659,6 @@ SEXP rnng_get_opt(SEXP object, SEXP opt) {
   } else if (!NANO_PTR_CHECK(object, nano_DialerSymbol)) {
 
     nng_dialer *dial = (nng_dialer *) NANO_PTR(object);
-    op = nano_endpoint_opt(op);
     if (!strcmp(op, "url")) {
       const nng_url *up;
       if ((xc = nng_dialer_get_url(*dial, &up)))
@@ -722,6 +722,7 @@ SEXP rnng_stats_get(SEXP object, SEXP stat) {
   if (!NANO_PTR_CHECK(object, nano_SocketSymbol)) {
     nano_socket *ns = (nano_socket *) NANO_PTR(object);
     if (!strcmp(statname, "name")) {
+      nano_deprecate(NANO_DEPRECATED_SOCKET_NAME);
       nng_mtx_lock(nano_dev_mtx);
       const int stopped = ns->state == NANO_SOCK_STOPPED;
       nng_mtx_unlock(nano_dev_mtx);
@@ -868,6 +869,9 @@ SEXP rnng_test_hook(SEXP what, SEXP x, SEXP y) {
     return nano_http_session_edit(x, y);
   case 6:
     return nano_http_client_probe(x);
+  case 7:
+    nano_deprecate_reset();
+    break;
   }
 
   return R_NilValue;
