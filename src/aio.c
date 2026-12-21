@@ -734,24 +734,23 @@ SEXP rnng_send_aio(SEXP con, SEXP data, SEXP mode, SEXP timeout, SEXP pipe, SEXP
   if ((sock = !NANO_PTR_CHECK(con, nano_SocketSymbol)) || !NANO_PTR_CHECK(con, nano_ContextSymbol)) {
 
     const int pipeid = sock ? nano_integer(pipe) : 0;
-    if (raw) {
-      nano_encode(&buf, data);
-    } else {
-      nano_serialize(&buf, data, NANO_PROT(con), 0, NANO_HEADROOM);
-    }
     nng_msg *msg = NULL;
 
+    if ((xc = nano_msg_encode(&msg, data, raw, NANO_PROT(con), 0)))
+      return mk_error_data(-xc);
+
     saio = calloc(1, sizeof(nano_aio));
-    NANO_ENSURE_ALLOC(saio);
+    if (saio == NULL) {
+      nng_msg_free(msg);
+      return mk_error_data(-NNG_ENOMEM);
+    }
     saio->type = SENDAIO;
 
-    if ((xc = nng_msg_alloc(&msg, 0)) ||
-        (xc = nng_aio_alloc(&saio->aio, saio_complete, saio))) {
+    if ((xc = nng_aio_alloc(&saio->aio, saio_complete, saio))) {
       nng_msg_free(msg);
-      goto fail;
+      free(saio);
+      return mk_error_data(-xc);
     }
-
-    nano_msg_set_body(msg, &buf, raw ? 0 : NANO_HEADROOM);
 
     if (pipeid) {
       nng_pipe p;
@@ -763,7 +762,6 @@ SEXP rnng_send_aio(SEXP con, SEXP data, SEXP mode, SEXP timeout, SEXP pipe, SEXP
     nng_aio_set_timeout(saio->aio, dur);
     sock ? nng_send_aio(*(nng_socket *) NANO_PTR(con), saio->aio) :
            nng_ctx_send(*(nng_ctx *) NANO_PTR(con), saio->aio);
-    NANO_FREE(buf);
 
     PROTECT(aio = R_MakeExternalPtr(saio, nano_AioSymbol, R_NilValue));
     R_RegisterCFinalizerEx(aio, saio_finalizer, TRUE);

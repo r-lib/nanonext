@@ -12,9 +12,18 @@ static SEXP nano_eval_prot (void *call) {
   return Rf_eval((SEXP) call, R_GlobalEnv);
 }
 
+static void nano_write_msg(R_outpstream_t, void *, int);
+
+static void nano_serial_release(R_outpstream_t stream) {
+  if (stream->OutBytes == nano_write_msg)
+    nng_msg_free((nng_msg *) stream->data);
+  else
+    free(((nano_buf *) stream->data)->buf);
+}
+
 static void nano_cleanup(void *data, Rboolean jump) {
   if (jump)
-    free(((nano_buf *) data)->buf);
+    nano_serial_release((R_outpstream_t) data);
 }
 
 static void nano_eval_safe (void *call) {
@@ -44,6 +53,30 @@ static void nano_write_bytes(R_outpstream_t stream, void *src, int len) {
 
   memcpy(buf->buf + buf->cur, src, len);
   buf->cur += len;
+
+}
+
+static void nano_write_msg(R_outpstream_t stream, void *src, int len) {
+
+  nng_msg *msg = (nng_msg *) stream->data;
+
+  const size_t req = nng_msg_len(msg) + (size_t) len;
+  size_t cap = nng_msg_capacity(msg);
+  if (req > cap) {
+    if (req > R_XLEN_T_MAX) {
+      nng_msg_free(msg);
+      Rf_error("serialization exceeds max length of raw vector");
+    }
+    do {
+      cap += cap > NANONEXT_SERIAL_THR ? NANONEXT_SERIAL_THR : cap;
+    } while (cap < req);
+    if (nng_msg_reserve(msg, cap)) {
+      nng_msg_free(msg);
+      Rf_error("memory allocation failed");
+    }
+  }
+
+  nng_msg_append(msg, src, (size_t) len);
 
 }
 
@@ -112,10 +145,10 @@ static SEXP nano_serialize_hook(SEXP x, SEXP hook_func) {
 
   SEXP out, call;
   PROTECT(call = Rf_lcons(VECTOR_PTR_RO(hook_func)[i], Rf_cons(x, R_NilValue)));
-  out = R_UnwindProtect(nano_eval_prot, call, nano_cleanup, stream->data, NULL);
+  out = R_UnwindProtect(nano_eval_prot, call, nano_cleanup, stream, NULL);
   UNPROTECT(1);
   if (TYPEOF(out) != RAWSXP) {
-    free(((nano_buf *) stream->data)->buf);
+    nano_serial_release(stream);
     Rf_error("Serialization function for `%s` did not return a raw vector", CHAR(klass_p[i]));
   }
 
@@ -303,57 +336,87 @@ SEXP nano_url_with_port(nng_url *up, int port) {
 
 }
 
-void nano_serialize(nano_buf *buf, SEXP object, SEXP hook, int header, size_t headroom) {
-
-  NANO_ALLOC(buf, NANONEXT_INIT_BUFSIZE);
-  struct R_outpstream_st output_stream;
-
-  // Reserve headroom so a zero-copy body (nano_msg_set_body) leaves room for
-  // NNG to prepend protocol headers in place, as a native nng_msg would.
-  buf->cur = headroom;
-
-  if (header || special_marker) {
-    memset(buf->buf + headroom, 0, 8);
-    buf->buf[headroom] = 0x7;
-    buf->buf[headroom + 3] = (uint8_t) special_marker;
-    if (header)
-      memcpy(buf->buf + headroom + 4, &header, sizeof(int));
-    buf->cur += 8;
-  }
-
-  if (hook != R_NilValue) {
-    nano_bundle.klass = VECTOR_PTR_RO(hook)[0];
-    nano_bundle.outpstream = &output_stream;
-  }
+static void nano_serialize_stream(R_outpstream_t stream, R_pstream_data_t data,
+                                  void (*out)(R_outpstream_t, void *, int),
+                                  SEXP object, SEXP hook, int header) {
 
   R_InitOutPStream(
-    &output_stream,
-    (R_pstream_data_t) buf,
+    stream,
+    data,
     R_pstream_binary_format,
     NANONEXT_SERIAL_VER,
     NULL,
-    nano_write_bytes,
+    out,
     hook != R_NilValue ? nano_serialize_hook : NULL,
     hook != R_NilValue ? VECTOR_PTR_RO(hook)[1] : R_NilValue
   );
 
-  R_Serialize(object, &output_stream);
+  if (header || special_marker) {
+    unsigned char marker[8] = {0x7, 0, 0, (unsigned char) special_marker, 0, 0, 0, 0};
+    if (header)
+      memcpy(marker + 4, &header, sizeof(int));
+    out(stream, marker, 8);
+  }
+
+  if (hook != R_NilValue) {
+    nano_bundle.klass = VECTOR_PTR_RO(hook)[0];
+    nano_bundle.outpstream = stream;
+  }
+
+  R_Serialize(object, stream);
 
 }
 
-void nano_msg_set_body(nng_msg *msg, nano_buf *buf, size_t headroom) {
+void nano_serialize(nano_buf *buf, SEXP object, SEXP hook, int header) {
 
-  if (buf->len) {
-    nano_nng_msg *m = (nano_nng_msg *) msg;
-    free(m->body.buf);
-    m->body.buf = buf->buf;
-    m->body.ptr = buf->buf + headroom;
-    m->body.len = buf->cur - headroom;
-    m->body.cap = buf->cur;
-    buf->len = 0;
-  } else {
-    nng_msg_append(msg, buf->buf, buf->cur);
+  NANO_ALLOC(buf, NANONEXT_INIT_BUFSIZE);
+  struct R_outpstream_st output_stream;
+  nano_serialize_stream(&output_stream, (R_pstream_data_t) buf, nano_write_bytes,
+                        object, hook, header);
+
+}
+
+int nano_serialize_msg(nng_msg **msgp, SEXP object, SEXP hook, int header) {
+
+  size_t hint = NANONEXT_INIT_BUFSIZE;
+  if (!ALTREP(object)) switch (TYPEOF(object)) {
+  case REALSXP: hint += sizeof(double) * (size_t) XLENGTH(object); break;
+  case INTSXP:
+  case LGLSXP: hint += sizeof(int) * (size_t) XLENGTH(object); break;
+  case CPLXSXP: hint += 2 * sizeof(double) * (size_t) XLENGTH(object); break;
+  case RAWSXP: hint += (size_t) XLENGTH(object); break;
   }
+
+  int xc;
+  nng_msg *msg = NULL;
+  if ((xc = nng_msg_alloc(&msg, 0)))
+    return xc;
+  if ((xc = nng_msg_reserve(msg, hint))) {
+    nng_msg_free(msg);
+    return xc;
+  }
+
+  struct R_outpstream_st output_stream;
+  nano_serialize_stream(&output_stream, (R_pstream_data_t) msg, nano_write_msg,
+                        object, hook, header);
+
+  *msgp = msg;
+  return 0;
+
+}
+
+int nano_msg_encode(nng_msg **msgp, const SEXP data, const int raw, SEXP hook, const int header) {
+
+  if (!raw)
+    return nano_serialize_msg(msgp, data, hook, header);
+
+  nano_buf buf;
+  nano_encode(&buf, data);
+  const int xc = nng_msg_alloc(msgp, buf.cur);
+  if (xc == 0 && buf.cur)
+    memcpy(nng_msg_body(*msgp), buf.buf, buf.cur);
+  NANO_FREE(buf);
+  return xc;
 
 }
 

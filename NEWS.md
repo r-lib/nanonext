@@ -3,6 +3,7 @@
 #### Updates
 
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.
+* Serialized sends write directly into the outgoing message, making large atomic vectors faster to send.
 * `reply()` now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.
 * Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks @ColinFay, #376).
 * Fixes a crash or error when an `http_server()` is garbage collected with WebSocket or streaming connections still open.

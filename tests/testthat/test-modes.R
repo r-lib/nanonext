@@ -32,3 +32,62 @@ test_that("synchronous dialing completes before socket closure", {
   expect_equal(as.integer(close(s_sync)), 0L)
   expect_equal(as.integer(close(s_sync1)), 0L)
 })
+test_that("raw and serialized messages round-trip intact across transports", {
+  ipc_url <- if (.Platform$OS.type == "windows") {
+    sprintf("ipc://nanonext-msg-%s", random(8))
+  } else {
+    sprintf("ipc://%s", tempfile())
+  }
+  urls <- c(sprintf("inproc://%s", random(8)), ipc_url, "tcp://127.0.0.1:0")
+  payloads <- list(
+    raw(0L),
+    as.raw(0:255),
+    serialize(rnorm(1e4), NULL),
+    as.raw(sample.int(256L, 5e6, replace = TRUE) - 1L)
+  )
+  objects <- list(NULL, list(a = 1:3, b = "x"), rnorm(1e5), as.list(seq_len(2e4)))
+  for (url in urls) {
+    s1 <- socket("pair", listen = url)
+    local_reap(s1)
+    s2 <- socket("pair", dial = attr(s1$listener[[1]], "url"))
+    local_reap(s2)
+    for (p in payloads) {
+      expect_equal(send(s1, p, mode = "raw", block = 2000), 0L)
+      expect_identical(recv(s2, mode = "raw", block = 2000), p)
+      r <- recv_aio(s1, mode = "raw", timeout = 2000)
+      expect_equal(call_aio(send_aio(s2, p, mode = "raw", timeout = 2000))$result, 0L)
+      expect_identical(call_aio(r)$data, p)
+    }
+    for (o in objects) {
+      expect_equal(send(s1, o, mode = "serial", block = 2000), 0L)
+      expect_identical(recv(s2, mode = "serial", block = 2000), o)
+      r <- recv_aio(s1, mode = "serial", timeout = 2000)
+      expect_equal(call_aio(send_aio(s2, o, mode = "serial", timeout = 2000))$result, 0L)
+      expect_identical(call_aio(r)$data, o)
+    }
+  }
+})
+test_that("serialized requests carry the context header and payload intact", {
+  url <- sprintf("inproc://%s", random(8))
+  rep <- socket("rep", listen = url)
+  local_reap(rep)
+  req <- socket("req", dial = url)
+  local_reap(req)
+  ctx <- context(req)
+  big <- rnorm(5e5)
+  aio <- request(ctx, big, send_mode = "serial", recv_mode = "serial", timeout = 2000)
+  got <- recv(rep, mode = "serial", block = 2000)
+  expect_identical(got, big)
+  expect_equal(send(rep, got[1:10], mode = "serial", block = 2000), 0L)
+  expect_identical(call_aio(aio)$data, big[1:10])
+})
+test_that("compact sequences serialize without materializing their length", {
+  url <- sprintf("inproc://%s", random(8))
+  s1 <- socket("pair", listen = url)
+  local_reap(s1)
+  s2 <- socket("pair", dial = url)
+  local_reap(s2)
+  x <- seq_len(2e9)
+  expect_equal(send(s1, x, mode = "serial", block = 2000), 0L)
+  expect_identical(recv(s2, mode = "serial", block = 2000), x)
+})

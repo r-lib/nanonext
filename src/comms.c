@@ -367,17 +367,10 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
   if ((sock = !NANO_PTR_CHECK(con, nano_SocketSymbol)) || !NANO_PTR_CHECK(con, nano_ContextSymbol)) {
 
     const int pipeid = sock ? nano_integer(pipe) : 0;
-    if (raw) {
-      nano_encode(&buf, data);
-    } else {
-      nano_serialize(&buf, data, NANO_PROT(con), 0, NANO_HEADROOM);
-    }
     nng_msg *msgp = NULL;
 
-    if ((xc = nng_msg_alloc(&msgp, 0)))
-      goto fail;
-
-    nano_msg_set_body(msgp, &buf, raw ? 0 : NANO_HEADROOM);
+    if ((xc = nano_msg_encode(&msgp, data, raw, NANO_PROT(con), 0)))
+      return mk_error(xc);
 
     if (pipeid) {
       nng_pipe p;
@@ -390,10 +383,8 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
       if ((xc = sock ? nng_sendmsg(*(nng_socket *) NANO_PTR(con), msgp, flags ? NNG_FLAG_NONBLOCK : (NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK) :
                        nng_ctx_sendmsg(*(nng_ctx *) NANO_PTR(con), msgp, flags ? NNG_FLAG_NONBLOCK : (NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK))) {
         nng_msg_free(msgp);
-        goto fail;
+        return mk_error(xc);
       }
-
-      NANO_FREE(buf);
 
     } else {
 
@@ -401,14 +392,13 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
 
       if ((xc = nng_aio_alloc(&aiop, NULL, NULL))) {
         nng_msg_free(msgp);
-        goto fail;
+        return mk_error(xc);
       }
 
       nng_aio_set_msg(aiop, msgp);
       nng_aio_set_timeout(aiop, flags);
       sock ? nng_send_aio(*(nng_socket *) NANO_PTR(con), aiop) :
              nng_ctx_send(*(nng_ctx *) NANO_PTR(con), aiop);
-      NANO_FREE(buf);
       nng_aio_wait(aiop);
       if ((xc = nng_aio_result(aiop)))
         nng_msg_free(nng_aio_get_msg(aiop));
