@@ -17,6 +17,11 @@
   [`http_server()`](https://nanonext.r-lib.org/dev/reference/http_server.md)
   is garbage collected with WebSocket or streaming connections still
   open.
+- Fixes a crash when nanonext objects are garbage collected in a forked
+  process, e.g. using
+  [`parallel::mclapply()`](https://rdrr.io/r/parallel/mclapply.html)
+  (thanks [@jangorecki](https://github.com/jangorecki),
+  [\#367](https://github.com/r-lib/nanonext/issues/367)).
 
 ## nanonext 1.10.4
 

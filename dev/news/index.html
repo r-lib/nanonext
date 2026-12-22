@@ -55,6 +55,7 @@
 <code><a href="../reference/reply.html">reply()</a></code> now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.</li>
 <li>Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks <a href="https://github.com/ColinFay" class="external-link">@ColinFay</a>, <a href="https://github.com/r-lib/nanonext/issues/376" class="external-link">#376</a>).</li>
 <li>Fixes a crash or error when an <code><a href="../reference/http_server.html">http_server()</a></code> is garbage collected with WebSocket or streaming connections still open.</li>
+<li>Fixes a crash when nanonext objects are garbage collected in a forked process, e.g. using <code><a href="https://rdrr.io/r/parallel/mclapply.html" class="external-link">parallel::mclapply()</a></code> (thanks <a href="https://github.com/jangorecki" class="external-link">@jangorecki</a>, <a href="https://github.com/r-lib/nanonext/issues/367" class="external-link">#367</a>).</li>
 </ul></div>
 </div>
     <div class="section level2">
