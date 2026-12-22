@@ -341,18 +341,6 @@ patch_perl core/aio.c '
   /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\) &&\n\t\t    \(!aio->a_done \|\| aio->a_finishing \|\| nni_aio_busy\(aio\)\)\) \{\n\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/
 '
 
-# The abort of the current stage is lost if the provider is already completing
-# it, so the transaction records the cancellation for its next callback.
-patch_perl supplemental/http/http_client.c '
-  s/(\thttp_txn_state   state;\n)(?!\tnng_err)/$1\tnng_err          err;\n/;
-  s/(\tif \(\(rv = nni_aio_result\(&txn->aio\)\)) != NNG_OK\) \{/$1 == NNG_OK) {\n\t\trv = txn->err;\n\t}\n\tif (rv != NNG_OK) {/;
-  s/(\tif \(nni_aio_list_active\(aio\)\) \{\n)(\t\tnni_aio_abort\(&txn->aio, rv\);)/$1\t\ttxn->err = rv;\n$2/;
-' '
-  /\thttp_txn_state   state;\n\tnng_err          err;\n/ &&
-  /\tif \(\(rv = nni_aio_result\(&txn->aio\)\) == NNG_OK\) \{\n\t\trv = txn->err;\n\t\}\n\tif \(rv != NNG_OK\) \{\n\t\thttp_txn_finish_aios\(txn, rv\);/ &&
-  /\tif \(nni_aio_list_active\(aio\)\) \{\n\t\ttxn->err = rv;\n\t\tnni_aio_abort\(&txn->aio, rv\);/
-'
-
 # ---------------------------------------------------------------------------
 echo "7. TLS send cancellation ..."
 

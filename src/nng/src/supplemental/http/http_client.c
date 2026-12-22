@@ -244,7 +244,6 @@ typedef struct http_txn {
 	nni_http_res    *res;
 	nni_http_chunks *chunks;
 	http_txn_state   state;
-	nng_err          err;
 	nni_reap_node    reap;
 } http_txn;
 
@@ -332,10 +331,7 @@ http_txn_cb(void *arg)
 	nni_http_chunk *chunk = NULL;
 
 	nni_mtx_lock(&http_txn_lk);
-	if ((rv = nni_aio_result(&txn->aio)) == NNG_OK) {
-		rv = txn->err;
-	}
-	if (rv != NNG_OK) {
+	if ((rv = nni_aio_result(&txn->aio)) != NNG_OK) {
 		http_txn_finish_aios(txn, rv);
 		nni_mtx_unlock(&http_txn_lk);
 		http_txn_fini(txn);
@@ -441,7 +437,6 @@ http_txn_cancel(nni_aio *aio, void *arg, nng_err rv)
 	http_txn *txn = arg;
 	nni_mtx_lock(&http_txn_lk);
 	if (nni_aio_list_active(aio)) {
-		txn->err = rv;
 		nni_aio_abort(&txn->aio, rv);
 	}
 	nni_mtx_unlock(&http_txn_lk);
