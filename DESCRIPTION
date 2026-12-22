@@ -54,6 +54,6 @@ Config/testthat/edition: 3
 Config/testthat/parallel: false
 Config/usethis/last-upkeep: 2026-07-11
 Encoding: UTF-8
-SystemRequirements: 'libnng' >= 2.1.0 and 'libmbedtls' 3.6 (optional,
+SystemRequirements: 'libnng' >= 2.2.0 and 'libmbedtls' 3.6 (optional,
     bundled sources compiled otherwise); on Windows, Rtools42 or newer
     (64-bit UCRT)

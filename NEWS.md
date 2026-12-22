@@ -7,7 +7,7 @@ This is a major release that moves to NNG 2. Mbed TLS is retained for secure con
 Requirements:
 
 * Requires R >= 4.2. On Windows, only 64-bit UCRT builds (Rtools42 or newer) are supported.
-* Bundles a development snapshot of NNG taken after 2.1.0 (commit a19fd17, reported by `nng_version()` as '2.2.0dev'), with further fixes for concurrent host name lookups on Windows, non-blocking sends and receives, cancellation racing completion, and timeouts during a stalled TLS handshake. A system 'libnng' is used only if it is version 2.1.0 or newer and supports non-blocking sends on 'bus' sockets, which the upstream 2.1.0 release does not.
+* Bundles a development snapshot of NNG taken after 2.1.0 (commit a19fd17, reported by `nng_version()` as '2.2.0dev'), with further fixes for concurrent host name lookups on Windows, non-blocking sends and receives, cancellation racing completion, and timeouts during a stalled TLS handshake. A system 'libnng' is used only if it is version 2.2.0 or newer and supports non-blocking sends on 'bus' sockets.
 * A system 'libmbedtls' is used only if it is version 3.6 and provides the SSL cookie module, which NNG 2.1 requires. The bundled Mbed TLS now includes this module.
 
 Sockets, options and URLs:

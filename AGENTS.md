@@ -34,7 +34,7 @@ Rscript dev/vignettes/precompile.R
 
 ### Compilation
 
-The `configure` script detects a system `libmbedtls` (3.6.x, with the SSL cookie module) and `libnng` (>= 2.1.0, with working TLS and non-blocking sends, which upstream 2.1.0 lacks); if not found, the bundled sources are compiled **directly into `nanonext.so`** via explicit per-object rules in `src/Makevars` (no cmake, no static archives, no install step). To force compilation of the bundled libraries: `Sys.setenv(NANONEXT_LIBS = 1)`.
+The `configure` script detects a system `libmbedtls` (3.6.x, with the SSL cookie module) and `libnng` (>= 2.2.0, with working TLS and non-blocking sends); if not found, the bundled sources are compiled **directly into `nanonext.so`** via explicit per-object rules in `src/Makevars` (no cmake, no static archives, no install step). To force compilation of the bundled libraries: `Sys.setenv(NANONEXT_LIBS = 1)`.
 
 `configure` ports NNG's POSIX feature probes to portable shell (setting the `NNG_HAVE_*` macros and selecting the poller / random-source variant), then substitutes the include flags, defines, link flags and bundled object lists into `src/Makevars.in`. Windows uses fully static `src/Makevars.win` / `src/Makevars.ucrt` (no configure step). All three Makevars are **generated artifacts** ("do not edit by hand") produced by `tools/generate_makevars.sh` from the `tools/*.list` source lists — the single source of truth. See `## Build System` below.
 
