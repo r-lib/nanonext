@@ -154,6 +154,44 @@ test_that("server shutdown closes an active stream and runs on_close once", {
   expect_s3_class(aio$data, "errorValue")
 })
 
+test_that("on_close runs for connections of a garbage collected server", {
+  skip_on_cran()
+  skip_if_not_installed("later")
+  opened <- 0L
+  closed <- character()
+  start_server <- function() {
+    server <- http_server(
+      "http://127.0.0.1:0",
+      list(
+        handler_stream(
+          "/stream",
+          on_request = function(conn, req) opened <<- opened + 1L,
+          on_close = function(conn) closed <<- c(closed, class(conn)[1L])
+        ),
+        handler_ws(
+          "/ws",
+          on_message = function(ws, data) NULL,
+          on_open = function(ws, req) opened <<- opened + 1L,
+          on_close = function(ws) closed <<- c(closed, class(ws)[1L])
+        )
+      )
+    )
+    server$start()
+    server$url
+  }
+  url <- start_server()
+  aio <- ncurl_aio(paste0(url, "/stream"), timeout = 5000L)
+  ws <- stream(dial = paste0(sub("http", "ws", url), "/ws"))
+  local_reap(ws)
+  run_until(\() opened == 2L)
+  # the first gc() runs the finalizer, the second frees the server's objects
+  gc()
+  gc()
+  reuse <- lapply(seq_len(3e5L), function(i) c(i, i))
+  run_until(\() length(closed) == 2L)
+  expect_setequal(closed, c("nanoStreamConn", "nanoWsConn"))
+})
+
 test_that("SSE formatting handles empty, multiline, and metadata fields", {
   expect_identical(format_sse(""), "data: \n\n")
   expect_identical(
