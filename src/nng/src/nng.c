@@ -2057,13 +2057,13 @@ nng_aio_busy(nng_aio *aio)
 void
 nng_aio_abort(nng_aio *aio, nng_err err_code)
 {
-	nni_aio_abort_pending(aio, err_code);
+	nni_aio_abort(aio, err_code);
 }
 
 void
 nng_aio_cancel(nng_aio *aio)
 {
-	nni_aio_abort_pending(aio, NNG_ECANCELED);
+	nni_aio_abort(aio, NNG_ECANCELED);
 }
 
 void

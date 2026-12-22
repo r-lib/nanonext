@@ -27,11 +27,10 @@
 #   5. Windows AF_UNIX capability: define NNG_HAVE_UNIX_SOCKETS only when the
 #      toolchain provides <afunix.h>, so one static Makevars serves toolchains
 #      with and without it.
-#   6. Late aio abort: a public abort that arrives after an operation has
-#      finished leaves its result alone, as nng_aio_abort() is documented to.
-#      Upstream otherwise overwrites it, which drops (and leaks) a received
-#      message or connection when cancellation races completion. Likewise an
-#      HTTP transaction cancelled between its stages no longer runs on.
+#   6. Late aio abort: when cancellation races completion, leave a produced
+#      message or connection attached to its successful result so the callback
+#      consumes it; other completed aios retain upstream cancellation semantics.
+#      An HTTP transaction cancelled between its stages no longer runs on.
 #   7. TLS send cancellation: cancelling the send at the head of the queue
 #      also aborts the transport receive, as a send waiting on the handshake
 #      otherwise ignores its timeout until the peer closes the connection.
@@ -308,33 +307,21 @@ echo "6. Late aio abort ..."
 # unless the stage produced a message or connection, which would be orphaned.
 patch_perl core/aio.h '
   s/(\tbool         a_finishing;\n)(?!\tbool         a_done;)/$1\tbool         a_done;\n/;
-  s/(extern void nni_aio_abort\(nni_aio \*, nng_err\);\n)(?!extern void nni_aio_abort_pending)/$1extern void nni_aio_abort_pending(nni_aio *, nng_err);\n/;
 ' '
-  /\tbool         a_finishing;\n\tbool         a_done;\n/ &&
-  /extern void nni_aio_abort\(nni_aio \*, nng_err\);\nextern void nni_aio_abort_pending\(nni_aio \*, nng_err\);\n/
+  /\tbool         a_finishing;\n\tbool         a_done;\n/
 '
 patch_perl core/aio.c '
   s/(\taio->a_abort            = false;\n)(?!\taio->a_done)/$1\taio->a_done             = false;\n/;
   s/(\tstopped        = aio->a_stop;\n)(?!\taio->a_done)/$1\taio->a_done    = true;\n/;
   s/(?<!\t\taio->a_done = true;\n)(\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);)/\t\taio->a_done = true;\n$1/g;
-  s/\nvoid\nnni_aio_abort\(nni_aio \*aio, nng_err rv\)\n/\nstatic void\naio_abort(nni_aio *aio, nng_err rv, bool pending_only)\n/ unless /nni_aio_abort_pending/;
-  s/(\t\tif \(fn == NULL)\) \{\n((?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;)/$1 \&\&\n\t\t    !(aio->a_done \&\& (pending_only || aio->a_msg != NULL ||\n\t\t                       aio->a_outputs[0] != NULL))) {\n$2/;
-  s/(\t\tif \(fn != NULL\) \{\n\t\t\tfn\(aio, arg, rv\);\n\t\t\}\n\t\}\n\}\n)(?=(?:\n\/\/[^\n]*)*\n+static void\nnni_aio_finish_impl)/$1\nvoid\nnni_aio_abort(nni_aio *aio, nng_err rv)\n{\n\taio_abort(aio, rv, false);\n}\n\nvoid\nnni_aio_abort_pending(nni_aio *aio, nng_err rv)\n{\n\taio_abort(aio, rv, true);\n}\n/ unless /nni_aio_abort_pending/;
+  s/(\t\tif \(fn == NULL)\) \{\n((?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;)/$1 \&\&\n\t\t    !(aio->a_done \&\& (aio->a_msg != NULL ||\n\t\t                       aio->a_outputs[0] != NULL))) {\n$2/;
 ' '
   /\taio->a_abort            = false;\n\taio->a_done             = false;\n/ &&
   /\tstopped        = aio->a_stop;\n\taio->a_done    = true;\n/ &&
   (() = /\t\taio->a_done = true;\n\t\tnni_mtx_unlock\(&eq->eq_mtx\);\n\t\tnni_task_dispatch\(&aio->a_task\);\n\t\treturn \(false\);/g) == 3 &&
-  /\nstatic void\naio_abort\(nni_aio \*aio, nng_err rv, bool pending_only\)\n/ &&
-  /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(pending_only \|\| aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\)\) \{\n(?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/ &&
+  /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\)\) \{\n(?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/ &&
   (() = /aio->a_abort  = true;/g) == 1 &&
-  /\nvoid\nnni_aio_abort\(nni_aio \*aio, nng_err rv\)\n\{\n\taio_abort\(aio, rv, false\);\n\}\n\nvoid\nnni_aio_abort_pending\(nni_aio \*aio, nng_err rv\)\n\{\n\taio_abort\(aio, rv, true\);\n\}\n/
-'
-patch_perl nng.c '
-  s/\tnni_aio_abort\(aio, err_code\);/\tnni_aio_abort_pending(aio, err_code);/;
-  s/\tnni_aio_abort\(aio, NNG_ECANCELED\);/\tnni_aio_abort_pending(aio, NNG_ECANCELED);/;
-' '
-  /\nnng_aio_abort\(nng_aio \*aio, nng_err err_code\)\n\{\n\tnni_aio_abort_pending\(aio, err_code\);\n\}/ &&
-  /\nnng_aio_cancel\(nng_aio \*aio\)\n\{\n\tnni_aio_abort_pending\(aio, NNG_ECANCELED\);\n\}/
+  !/nni_aio_abort_pending/
 '
 
 # The abort of the current stage is lost if the provider is already completing

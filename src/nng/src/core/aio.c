@@ -369,8 +369,8 @@ nni_aio_start(nni_aio *aio, nni_aio_cancel_fn cancel, void *data)
 	return (true);
 }
 
-static void
-aio_abort(nni_aio *aio, nng_err rv, bool pending_only)
+void
+nni_aio_abort(nni_aio *aio, nng_err rv)
 {
 	if (aio != NULL && aio->a_init) {
 		nni_aio_cancel_fn fn;
@@ -384,7 +384,7 @@ aio_abort(nni_aio *aio, nng_err rv, bool pending_only)
 		aio->a_cancel_fn  = NULL;
 		aio->a_cancel_arg = NULL;
 		if (fn == NULL &&
-		    !(aio->a_done && (pending_only || aio->a_msg != NULL ||
+		    !(aio->a_done && (aio->a_msg != NULL ||
 		                       aio->a_outputs[0] != NULL))) {
 			aio->a_abort  = true;
 			aio->a_result = rv;
@@ -395,18 +395,6 @@ aio_abort(nni_aio *aio, nng_err rv, bool pending_only)
 			fn(aio, arg, rv);
 		}
 	}
-}
-
-void
-nni_aio_abort(nni_aio *aio, nng_err rv)
-{
-	aio_abort(aio, rv, false);
-}
-
-void
-nni_aio_abort_pending(nni_aio *aio, nng_err rv)
-{
-	aio_abort(aio, rv, true);
 }
 
 static void
