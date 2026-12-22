@@ -324,6 +324,7 @@ static void http_server_cleanup(void *arg) {
   nng_http_server_release(srv->server);
   if (srv->mtx != NULL)
     nng_mtx_free(srv->mtx);
+  nano_ReleaseObject(srv->node);
   free(srv);
 
 }
@@ -332,6 +333,10 @@ static void http_server_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL) return;
   nano_http_server *srv = (nano_http_server *) NANO_PTR(xptr);
+
+  // on_close callbacks scheduled here outlive the server object
+  srv->node = nano_PreserveObject(srv->prot);
+  R_ClearExternalPtr(xptr);
 
   if (srv->state == SERVER_STARTED) {
     srv->state = SERVER_STOPPED;
@@ -1036,7 +1041,6 @@ SEXP rnng_http_server_close(SEXP xptr) {
     Rf_error("`server` is not a valid HTTP Server");
 
   http_server_finalizer(xptr);
-  R_ClearExternalPtr(xptr);
   Rf_setAttrib(xptr, nano_StateSymbol, Rf_mkString("closed"));
 
   return nano_success;

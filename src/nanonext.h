@@ -344,6 +344,7 @@ typedef struct nano_http_server_s {
   nng_mtx *mtx;                     // Mutex for thread safety
   SEXP xptr;                        // R external pointer for this server
   SEXP prot;                        // Pairlist for GC protection of callbacks
+  SEXP node;                        // Preserves 'prot' until deferred cleanup
   int handler_count;                // Number of handlers
   int conn_counter;                 // Server-wide unique connection ID counter
   nano_server_state state;          // Server lifecycle state
