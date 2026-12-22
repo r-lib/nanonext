@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2019 Devolutions <info@devolutions.net>
 //
@@ -12,10 +12,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/nng_impl.h"
-
-#include "nng/supplemental/tls/tls.h"
-#include "nng/transport/tls/tls.h"
+#include "../../../core/nng_impl.h"
+#include "nng/nng.h"
 
 typedef struct tlstran_ep       tlstran_ep;
 typedef struct tlstran_dialer   tlstran_dialer;
@@ -23,29 +21,27 @@ typedef struct tlstran_listener tlstran_listener;
 typedef struct tlstran_pipe     tlstran_pipe;
 
 struct tlstran_pipe {
-	nng_stream     *tls;
-	nni_pipe       *npipe;
-	uint16_t        peer;
-	uint16_t        proto;
-	size_t          rcvmax;
-	bool            closed;
-	nni_list_node   node;
-	nni_list        sendq;
-	nni_list        recvq;
-	tlstran_ep     *ep;
-	nni_atomic_flag reaped;
-	nni_reap_node   reap;
-	uint8_t         txlen[sizeof(uint64_t)];
-	uint8_t         rxlen[sizeof(uint64_t)];
-	size_t          gottxhead;
-	size_t          gotrxhead;
-	size_t          wanttxhead;
-	size_t          wantrxhead;
-	nni_aio        *txaio;
-	nni_aio        *rxaio;
-	nni_aio        *negoaio;
-	nni_msg        *rxmsg;
-	nni_mtx         mtx;
+	nng_stream   *tls;
+	nni_pipe     *npipe;
+	uint16_t      peer;
+	uint16_t      proto;
+	size_t        rcvmax;
+	bool          closed;
+	nni_list_node node;
+	nni_list      sendq;
+	nni_list      recvq;
+	tlstran_ep   *ep;
+	uint8_t       txlen[sizeof(uint64_t)];
+	uint8_t       rxlen[sizeof(uint64_t)];
+	size_t        gottxhead;
+	size_t        gotrxhead;
+	size_t        wanttxhead;
+	size_t        wantrxhead;
+	nng_aio       txaio;
+	nng_aio       rxaio;
+	nng_aio       negoaio;
+	nni_msg      *rxmsg;
+	nni_mtx       mtx;
 };
 
 struct tlstran_ep {
@@ -55,17 +51,14 @@ struct tlstran_ep {
 	bool                 started;
 	bool                 closed;
 	bool                 fini;
-	int                  refcnt;
-	int                  authmode;
-	nni_url             *url;
 	nni_list             pipes;
-	nni_reap_node        reap;
 	nng_stream_dialer   *dialer;
 	nng_stream_listener *listener;
-	nni_aio             *useraio;
-	nni_aio             *connaio;
-	nni_aio             *timeaio;
-	nni_list             busypipes;
+	nni_dialer          *ndialer;
+	nni_listener        *nlistener;
+	nng_aio             *useraio;
+	nng_aio              connaio;
+	nng_aio              timeaio;
 	nni_list             waitpipes;
 	nni_list             negopipes;
 	const char          *host;
@@ -80,16 +73,6 @@ static void tlstran_pipe_recv_cb(void *);
 static void tlstran_pipe_nego_cb(void *);
 static void tlstran_ep_fini(void *);
 static void tlstran_pipe_fini(void *);
-
-static nni_reap_list tlstran_ep_reap_list = {
-	.rl_offset = offsetof(tlstran_ep, reap),
-	.rl_func   = tlstran_ep_fini,
-};
-
-static nni_reap_list tlstran_pipe_reap_list = {
-	.rl_offset = offsetof(tlstran_pipe, reap),
-	.rl_func   = tlstran_pipe_fini,
-};
 
 static void
 tlstran_init(void)
@@ -106,9 +89,9 @@ tlstran_pipe_close(void *arg)
 {
 	tlstran_pipe *p = arg;
 
-	nni_aio_close(p->rxaio);
-	nni_aio_close(p->txaio);
-	nni_aio_close(p->negoaio);
+	nni_aio_close(&p->rxaio);
+	nni_aio_close(&p->txaio);
+	nni_aio_close(&p->negoaio);
 
 	nng_stream_close(p->tls);
 }
@@ -116,11 +99,16 @@ tlstran_pipe_close(void *arg)
 static void
 tlstran_pipe_stop(void *arg)
 {
-	tlstran_pipe *p = arg;
+	tlstran_pipe *p  = arg;
+	tlstran_ep   *ep = p->ep;
 
-	nni_aio_stop(p->rxaio);
-	nni_aio_stop(p->txaio);
-	nni_aio_stop(p->negoaio);
+	nni_aio_stop(&p->rxaio);
+	nni_aio_stop(&p->txaio);
+	nni_aio_stop(&p->negoaio);
+	nng_stream_stop(p->tls);
+	nni_mtx_lock(&ep->mtx);
+	nni_list_node_remove(&p->node);
+	nni_mtx_unlock(&ep->mtx);
 }
 
 static int
@@ -128,6 +116,13 @@ tlstran_pipe_init(void *arg, nni_pipe *npipe)
 {
 	tlstran_pipe *p = arg;
 	p->npipe        = npipe;
+	nni_mtx_init(&p->mtx);
+	nni_aio_init(&p->txaio, tlstran_pipe_send_cb, p);
+	nni_aio_init(&p->rxaio, tlstran_pipe_recv_cb, p);
+	nni_aio_init(&p->negoaio, tlstran_pipe_nego_cb, p);
+	nni_aio_list_init(&p->recvq);
+	nni_aio_list_init(&p->sendq);
+
 	return (0);
 }
 
@@ -135,61 +130,28 @@ static void
 tlstran_pipe_fini(void *arg)
 {
 	tlstran_pipe *p = arg;
-	tlstran_ep   *ep;
 
 	tlstran_pipe_stop(p);
-	if ((ep = p->ep) != NULL) {
-		nni_mtx_lock(&ep->mtx);
-		nni_list_node_remove(&p->node);
-		ep->refcnt--;
-		if (ep->fini && (ep->refcnt == 0)) {
-			nni_reap(&tlstran_ep_reap_list, ep);
-		}
-		nni_mtx_unlock(&ep->mtx);
-	}
 	nng_stream_free(p->tls);
-	nni_aio_free(p->rxaio);
-	nni_aio_free(p->txaio);
-	nni_aio_free(p->negoaio);
+	nni_aio_fini(&p->rxaio);
+	nni_aio_fini(&p->txaio);
+	nni_aio_fini(&p->negoaio);
 	nni_msg_free(p->rxmsg);
-	NNI_FREE_STRUCT(p);
+	nni_mtx_fini(&p->mtx);
 }
 
-static int
-tlstran_pipe_alloc(tlstran_pipe **pipep)
+static const nng_sockaddr *
+tlstran_pipe_peer_addr(void *arg)
 {
-	tlstran_pipe *p;
-	int           rv;
-
-	if ((p = NNI_ALLOC_STRUCT(p)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_mtx_init(&p->mtx);
-
-	if (((rv = nni_aio_alloc(&p->txaio, tlstran_pipe_send_cb, p)) != 0) ||
-	    ((rv = nni_aio_alloc(&p->rxaio, tlstran_pipe_recv_cb, p)) != 0) ||
-	    ((rv = nni_aio_alloc(&p->negoaio, tlstran_pipe_nego_cb, p)) !=
-	        0)) {
-		tlstran_pipe_fini(p);
-		return (rv);
-	}
-	nni_aio_list_init(&p->recvq);
-	nni_aio_list_init(&p->sendq);
-	nni_atomic_flag_reset(&p->reaped);
-
-	*pipep = p;
-	return (0);
+	tlstran_pipe *p = arg;
+	return (nng_stream_peer_addr(p->tls));
 }
 
-static void
-tlstran_pipe_reap(tlstran_pipe *p)
+static const nng_sockaddr *
+tlstran_pipe_self_addr(void *arg)
 {
-	if (!nni_atomic_flag_test_and_set(&p->reaped)) {
-		if (p->tls != NULL) {
-			nng_stream_close(p->tls);
-		}
-		nni_reap(&tlstran_pipe_reap_list, p);
-	}
+	tlstran_pipe *p = arg;
+	return (nng_stream_self_addr(p->tls));
 }
 
 static void
@@ -203,10 +165,9 @@ tlstran_ep_match(tlstran_ep *ep)
 		return;
 	}
 	nni_list_remove(&ep->waitpipes, p);
-	nni_list_append(&ep->busypipes, p);
 	ep->useraio = NULL;
 	p->rcvmax   = ep->rcvmax;
-	nni_aio_set_output(aio, 0, p);
+	nni_aio_set_output(aio, 0, p->npipe);
 	nni_aio_finish(aio, 0, 0);
 }
 
@@ -215,12 +176,16 @@ tlstran_pipe_nego_cb(void *arg)
 {
 	tlstran_pipe *p   = arg;
 	tlstran_ep   *ep  = p->ep;
-	nni_aio      *aio = p->negoaio;
+	nni_aio      *aio = &p->negoaio;
 	nni_aio      *uaio;
-	int           rv;
+	nng_err       rv;
 
 	nni_mtx_lock(&ep->mtx);
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if (ep->closed) {
+		rv = NNG_ECLOSED;
+		goto error;
+	}
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		goto error;
 	}
 
@@ -277,23 +242,24 @@ error:
 		nni_aio_finish_error(uaio, rv);
 	}
 	nni_mtx_unlock(&ep->mtx);
-	tlstran_pipe_reap(p);
+	nni_pipe_close(p->npipe);
+	nni_pipe_rele(p->npipe);
 }
 
 static void
 tlstran_pipe_send_cb(void *arg)
 {
 	tlstran_pipe *p = arg;
-	int           rv;
+	nng_err       rv;
 	nni_aio      *aio;
 	size_t        n;
 	nni_msg      *msg;
-	nni_aio      *txaio = p->txaio;
+	nni_aio      *txaio = &p->txaio;
 
 	nni_mtx_lock(&p->mtx);
 	aio = nni_list_first(&p->sendq);
 
-	if ((rv = nni_aio_result(txaio)) != 0) {
+	if ((rv = nni_aio_result(txaio)) != NNG_OK) {
 		nni_aio_list_remove(aio);
 		nni_mtx_unlock(&p->mtx);
 		nni_aio_finish_error(aio, rv);
@@ -325,15 +291,15 @@ tlstran_pipe_recv_cb(void *arg)
 {
 	tlstran_pipe *p = arg;
 	nni_aio      *aio;
-	int           rv;
+	nng_err       rv;
 	size_t        n;
 	nni_msg      *msg;
-	nni_aio      *rxaio = p->rxaio;
+	nni_aio      *rxaio = &p->rxaio;
 
 	nni_mtx_lock(&p->mtx);
 	aio = nni_list_first(&p->recvq);
 
-	if ((rv = nni_aio_result(p->rxaio)) != 0) {
+	if ((rv = nni_aio_result(rxaio)) != NNG_OK) {
 		goto recv_error;
 	}
 
@@ -349,21 +315,21 @@ tlstran_pipe_recv_cb(void *arg)
 		uint64_t len;
 		NNI_GET64(p->rxlen, len);
 
+		if (!nni_msg_size_valid(len)) {
+			rv = NNG_EMSGSIZE;
+			goto recv_error;
+		}
+
 		if ((len > p->rcvmax) && (p->rcvmax > 0)) {
-			nng_sockaddr_storage ss;
-			nng_sockaddr        *sa = (nng_sockaddr *) &ss;
-			char                 peername[64] = "unknown";
-			if ((rv = nng_stream_get_addr(
-			         p->tls, NNG_OPT_REMADDR, sa)) == 0) {
-				(void) nng_str_sockaddr(
-				    sa, peername, sizeof(peername));
-			}
+			char peer[NNG_MAXADDRSTRLEN];
+
 			nng_log_warn("NNG-RCVMAX",
 			    "Oversize message of %lu bytes (> %lu) "
 			    "on socket<%u> pipe<%u> from TLS %s",
 			    (unsigned long) len, (unsigned long) p->rcvmax,
 			    nni_pipe_sock_id(p->npipe), nni_pipe_id(p->npipe),
-			    peername);
+			    nng_str_sockaddr(nng_stream_peer_addr(p->tls),
+			        peer, sizeof(peer)));
 			rv = NNG_EMSGSIZE;
 			goto recv_error;
 		}
@@ -394,8 +360,7 @@ tlstran_pipe_recv_cb(void *arg)
 	nni_pipe_bump_rx(p->npipe, n);
 	nni_mtx_unlock(&p->mtx);
 
-	nni_aio_set_msg(aio, msg);
-	nni_aio_finish_sync(aio, 0, n);
+	nni_aio_finish_msg_sync(aio, msg);
 	return;
 
 recv_error:
@@ -409,7 +374,7 @@ recv_error:
 }
 
 static void
-tlstran_pipe_send_cancel(nni_aio *aio, void *arg, int rv)
+tlstran_pipe_send_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	tlstran_pipe *p = arg;
 
@@ -419,7 +384,7 @@ tlstran_pipe_send_cancel(nni_aio *aio, void *arg, int rv)
 		return;
 	}
 	if (nni_list_first(&p->sendq) == aio) {
-		nni_aio_abort(p->txaio, rv);
+		nni_aio_abort(&p->txaio, rv);
 		nni_mtx_unlock(&p->mtx);
 		return;
 	}
@@ -448,7 +413,7 @@ tlstran_pipe_send_start(tlstran_pipe *p)
 
 	NNI_PUT64(p->txlen, len);
 
-	txaio             = p->txaio;
+	txaio             = &p->txaio;
 	niov              = 0;
 	iov[niov].iov_buf = p->txlen;
 	iov[niov].iov_len = sizeof(p->txlen);
@@ -472,17 +437,11 @@ static void
 tlstran_pipe_send(void *arg, nni_aio *aio)
 {
 	tlstran_pipe *p = arg;
-	int           rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		nni_msg_free(nni_aio_get_msg(aio));
-		nni_aio_set_msg(aio, NULL);
-		return;
-	}
+	nni_aio_reset(aio);
 	nni_mtx_lock(&p->mtx);
-	if ((rv = nni_aio_schedule(aio, tlstran_pipe_send_cancel, p)) != 0) {
+	if (!nni_aio_start(aio, tlstran_pipe_send_cancel, p)) {
 		nni_mtx_unlock(&p->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	nni_list_append(&p->sendq, aio);
@@ -493,7 +452,7 @@ tlstran_pipe_send(void *arg, nni_aio *aio)
 }
 
 static void
-tlstran_pipe_recv_cancel(nni_aio *aio, void *arg, int rv)
+tlstran_pipe_recv_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	tlstran_pipe *p = arg;
 
@@ -503,7 +462,7 @@ tlstran_pipe_recv_cancel(nni_aio *aio, void *arg, int rv)
 		return;
 	}
 	if (nni_list_first(&p->recvq) == aio) {
-		nni_aio_abort(p->rxaio, rv);
+		nni_aio_abort(&p->rxaio, rv);
 		nni_mtx_unlock(&p->mtx);
 		return;
 	}
@@ -519,7 +478,7 @@ tlstran_pipe_recv_start(tlstran_pipe *p)
 	nni_iov  iov;
 	NNI_ASSERT(p->rxmsg == NULL);
 
-	aio         = p->rxaio;
+	aio         = &p->rxaio;
 	iov.iov_buf = p->rxlen;
 	iov.iov_len = sizeof(p->rxlen);
 	nni_aio_set_iov(aio, 1, &iov);
@@ -531,15 +490,11 @@ static void
 tlstran_pipe_recv(void *arg, nni_aio *aio)
 {
 	tlstran_pipe *p = arg;
-	int           rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 	nni_mtx_lock(&p->mtx);
-	if ((rv = nni_aio_schedule(aio, tlstran_pipe_recv_cancel, p)) != 0) {
+	if (!nni_aio_start(aio, tlstran_pipe_recv_cancel, p)) {
 		nni_mtx_unlock(&p->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
@@ -563,8 +518,6 @@ tlstran_pipe_start(tlstran_pipe *p, nng_stream *conn, tlstran_ep *ep)
 {
 	nni_iov iov;
 
-	ep->refcnt++;
-
 	p->tls   = conn;
 	p->ep    = ep;
 	p->proto = ep->proto;
@@ -582,11 +535,11 @@ tlstran_pipe_start(tlstran_pipe *p, nng_stream *conn, tlstran_ep *ep)
 	p->wanttxhead = 8;
 	iov.iov_len   = 8;
 	iov.iov_buf   = &p->txlen[0];
-	nni_aio_set_iov(p->negoaio, 1, &iov);
+	nni_aio_set_iov(&p->negoaio, 1, &iov);
 	nni_list_append(&ep->negopipes, p);
 
-	nni_aio_set_timeout(p->negoaio, 10000);
-	nng_stream_send(p->tls, p->negoaio);
+	nni_aio_set_timeout(&p->negoaio, 10000);
+	nng_stream_send(p->tls, &p->negoaio);
 }
 
 static void
@@ -594,22 +547,23 @@ tlstran_ep_fini(void *arg)
 {
 	tlstran_ep *ep = arg;
 
-	nni_mtx_lock(&ep->mtx);
-	ep->fini = true;
-	if (ep->refcnt != 0) {
-		nni_mtx_unlock(&ep->mtx);
-		return;
-	}
-	nni_mtx_unlock(&ep->mtx);
-	nni_aio_stop(ep->timeaio);
-	nni_aio_stop(ep->connaio);
 	nng_stream_dialer_free(ep->dialer);
 	nng_stream_listener_free(ep->listener);
-	nni_aio_free(ep->timeaio);
-	nni_aio_free(ep->connaio);
+	nni_aio_fini(&ep->timeaio);
+	nni_aio_fini(&ep->connaio);
 
 	nni_mtx_fini(&ep->mtx);
-	NNI_FREE_STRUCT(ep);
+}
+
+static void
+tlstran_ep_stop(void *arg)
+{
+	tlstran_ep *ep = arg;
+
+	nni_aio_stop(&ep->timeaio);
+	nni_aio_stop(&ep->connaio);
+	nng_stream_dialer_stop(ep->dialer);
+	nng_stream_listener_stop(ep->listener);
 }
 
 static void
@@ -620,7 +574,7 @@ tlstran_ep_close(void *arg)
 
 	nni_mtx_lock(&ep->mtx);
 	ep->closed = true;
-	nni_aio_close(ep->timeaio);
+	nni_aio_close(&ep->timeaio);
 
 	if (ep->dialer != NULL) {
 		nng_stream_dialer_close(ep->dialer);
@@ -629,13 +583,11 @@ tlstran_ep_close(void *arg)
 		nng_stream_listener_close(ep->listener);
 	}
 	NNI_LIST_FOREACH (&ep->negopipes, p) {
-		tlstran_pipe_close(p);
+		nni_pipe_close(p->npipe);
 	}
 	NNI_LIST_FOREACH (&ep->waitpipes, p) {
-		tlstran_pipe_close(p);
-	}
-	NNI_LIST_FOREACH (&ep->busypipes, p) {
-		tlstran_pipe_close(p);
+		nni_pipe_close(p->npipe);
+		nni_pipe_rele(p->npipe);
 	}
 	if (ep->useraio != NULL) {
 		nni_aio_finish_error(ep->useraio, NNG_ECLOSED);
@@ -644,65 +596,12 @@ tlstran_ep_close(void *arg)
 	nni_mtx_unlock(&ep->mtx);
 }
 
-static int
-tlstran_url_parse_source(nni_url *url, nng_sockaddr *sa, const nni_url *surl)
-{
-	int      af;
-	char    *semi;
-	char    *src;
-	size_t   len;
-	int      rv;
-	nni_aio *aio;
-
-	url->u_scheme   = surl->u_scheme;
-	url->u_port     = surl->u_port;
-	url->u_hostname = surl->u_hostname;
-
-	if ((semi = strchr(url->u_hostname, ';')) == NULL) {
-		memset(sa, 0, sizeof(*sa));
-		return (0);
-	}
-
-	len             = (size_t) (semi - url->u_hostname);
-	url->u_hostname = semi + 1;
-
-	if (strcmp(surl->u_scheme, "tls+tcp") == 0) {
-		af = NNG_AF_UNSPEC;
-	} else if (strcmp(surl->u_scheme, "tls+tcp4") == 0) {
-		af = NNG_AF_INET;
-#ifdef NNG_ENABLE_IPV6
-	} else if (strcmp(surl->u_scheme, "tls+tcp6") == 0) {
-		af = NNG_AF_INET6;
-#endif
-	} else {
-		return (NNG_EADDRINVAL);
-	}
-
-	if ((src = nni_alloc(len + 1)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	memcpy(src, surl->u_hostname, len);
-	src[len] = '\0';
-
-	if ((rv = nni_aio_alloc(&aio, NULL, NULL)) != 0) {
-		nni_free(src, len + 1);
-		return (rv);
-	}
-
-	nni_resolv_ip(src, "0", af, 1, sa, aio);
-	nni_aio_wait(aio);
-	rv = nni_aio_result(aio);
-	nni_aio_free(aio);
-	nni_free(src, len + 1);
-	return (rv);
-}
-
 static void
 tlstran_timer_cb(void *arg)
 {
 	tlstran_ep *ep = arg;
-	if (nni_aio_result(ep->timeaio) == 0) {
-		nng_stream_listener_accept(ep->listener, ep->connaio);
+	if (nni_aio_result(&ep->timeaio) == NNG_OK) {
+		nng_stream_listener_accept(ep->listener, &ep->connaio);
 	}
 }
 
@@ -710,31 +609,31 @@ static void
 tlstran_accept_cb(void *arg)
 {
 	tlstran_ep   *ep  = arg;
-	nni_aio      *aio = ep->connaio;
+	nni_aio      *aio = &ep->connaio;
 	tlstran_pipe *p;
-	int           rv;
+	nng_err       rv;
 	nng_stream   *conn;
 
 	nni_mtx_lock(&ep->mtx);
 
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		goto error;
 	}
 
 	conn = nni_aio_get_output(aio, 0);
-	if ((rv = tlstran_pipe_alloc(&p)) != 0) {
-		nng_stream_free(conn);
-		goto error;
-	}
 
 	if (ep->closed) {
-		tlstran_pipe_fini(p);
 		nng_stream_free(conn);
 		rv = NNG_ECLOSED;
 		goto error;
 	}
+	rv = nni_pipe_alloc_listener((void **) &p, ep->nlistener);
+	if (rv != 0) {
+		nng_stream_free(conn);
+		goto error;
+	}
 	tlstran_pipe_start(p, conn, ep);
-	nng_stream_listener_accept(ep->listener, ep->connaio);
+	nng_stream_listener_accept(ep->listener, aio);
 	nni_mtx_unlock(&ep->mtx);
 	return;
 
@@ -744,15 +643,17 @@ error:
 		nni_aio_finish_error(aio, rv);
 	}
 	switch (rv) {
-
+	case NNG_ECLOSED:
+	case NNG_ESTOPPED:
+		break;
 	case NNG_ENOMEM:
 	case NNG_ENOFILES:
-		nng_sleep_aio(10, ep->timeaio);
+		nng_sleep_aio(10, &ep->timeaio);
 		break;
 
 	default:
 		if (!ep->closed) {
-			nng_stream_listener_accept(ep->listener, ep->connaio);
+			nng_stream_listener_accept(ep->listener, &ep->connaio);
 		}
 		break;
 	}
@@ -763,35 +664,33 @@ static void
 tlstran_dial_cb(void *arg)
 {
 	tlstran_ep   *ep  = arg;
-	nni_aio      *aio = ep->connaio;
+	nni_aio      *aio = &ep->connaio;
 	tlstran_pipe *p;
-	int           rv;
+	nng_err       rv;
 	nng_stream   *conn;
 
-	if ((rv = nni_aio_result(aio)) != 0) {
+	nni_mtx_lock(&ep->mtx);
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		goto error;
 	}
 
 	conn = nni_aio_get_output(aio, 0);
-	if ((rv = tlstran_pipe_alloc(&p)) != 0) {
-		nng_stream_free(conn);
-		goto error;
-	}
-	nni_mtx_lock(&ep->mtx);
+
 	if (ep->closed) {
-		tlstran_pipe_fini(p);
 		nng_stream_free(conn);
 		rv = NNG_ECLOSED;
-		nni_mtx_unlock(&ep->mtx);
 		goto error;
-	} else {
-		tlstran_pipe_start(p, conn, ep);
 	}
+
+	if ((rv = nni_pipe_alloc_dialer((void **) &p, ep->ndialer)) != 0) {
+		nng_stream_free(conn);
+		goto error;
+	}
+	tlstran_pipe_start(p, conn, ep);
 	nni_mtx_unlock(&ep->mtx);
 	return;
 
 error:
-	nni_mtx_lock(&ep->mtx);
 	if ((aio = ep->useraio) != NULL) {
 		ep->useraio = NULL;
 		nni_aio_finish_error(aio, rv);
@@ -800,20 +699,15 @@ error:
 }
 
 static int
-tlstran_ep_init(tlstran_ep **epp, nng_url *url, nni_sock *sock)
+tlstran_ep_init(tlstran_ep *ep, nni_sock *sock, nni_cb conn_cb)
 {
-	tlstran_ep *ep;
-
-	if ((ep = NNI_ALLOC_STRUCT(ep)) == NULL) {
-		return (NNG_ENOMEM);
-	}
 	nni_mtx_init(&ep->mtx);
-	NNI_LIST_INIT(&ep->busypipes, tlstran_pipe, node);
 	NNI_LIST_INIT(&ep->waitpipes, tlstran_pipe, node);
 	NNI_LIST_INIT(&ep->negopipes, tlstran_pipe, node);
 
 	ep->proto = nni_sock_proto_id(sock);
-	ep->url   = url;
+	nni_aio_init(&ep->connaio, conn_cb, ep);
+	nni_aio_init(&ep->timeaio, tlstran_timer_cb, ep);
 
 #ifdef NNG_ENABLE_STATS
 	static const nni_stat_info rcv_max_info = {
@@ -826,77 +720,46 @@ tlstran_ep_init(tlstran_ep **epp, nng_url *url, nni_sock *sock)
 	nni_stat_init(&ep->st_rcv_max, &rcv_max_info);
 #endif
 
-	*epp = ep;
 	return (0);
 }
 
-static int
-tlstran_ep_init_dialer(void **dp, nni_url *url, nni_dialer *ndialer)
+static nng_err
+tlstran_ep_init_dialer(void *arg, nng_url *url, nni_dialer *ndialer)
 {
-	tlstran_ep  *ep;
-	int          rv;
-	nng_sockaddr srcsa;
-	nni_sock    *sock = nni_dialer_sock(ndialer);
-	nni_url      myurl;
+	tlstran_ep *ep = arg;
+	nng_err     rv;
+	nni_sock   *sock = nni_dialer_sock(ndialer);
+
+	tlstran_ep_init(ep, sock, tlstran_dial_cb);
+	ep->ndialer = ndialer;
 
 	if ((strlen(url->u_path) != 0) && (strcmp(url->u_path, "/") != 0)) {
 		return (NNG_EADDRINVAL);
 	}
 	if ((url->u_fragment != NULL) || (url->u_userinfo != NULL) ||
 	    (url->u_query != NULL) || (strlen(url->u_hostname) == 0) ||
-	    (strlen(url->u_port) == 0)) {
+	    (url->u_port == 0)) {
 		return (NNG_EADDRINVAL);
 	}
 
-	if ((rv = tlstran_url_parse_source(&myurl, &srcsa, url)) != 0) {
-		return (rv);
-	}
-
-	if (((rv = tlstran_ep_init(&ep, url, sock)) != 0) ||
-	    ((rv = nni_aio_alloc(&ep->connaio, tlstran_dial_cb, ep)) != 0)) {
-		return (rv);
-	}
-	ep->authmode = NNG_TLS_AUTH_MODE_REQUIRED;
-
-	if ((rv != 0) ||
-	    ((rv = nng_stream_dialer_alloc_url(&ep->dialer, &myurl)) != 0)) {
-		tlstran_ep_fini(ep);
-		return (rv);
-	}
-	if ((srcsa.s_family != NNG_AF_UNSPEC) &&
-	    ((rv = nni_stream_dialer_set(ep->dialer, NNG_OPT_LOCADDR, &srcsa,
-	          sizeof(srcsa), NNI_TYPE_SOCKADDR)) != 0)) {
-		tlstran_ep_fini(ep);
+	if ((rv = nng_stream_dialer_alloc_url(&ep->dialer, url)) != NNG_OK) {
 		return (rv);
 	}
 #ifdef NNG_ENABLE_STATS
 	nni_dialer_add_stat(ndialer, &ep->st_rcv_max);
 #endif
-	*dp = ep;
-	return (0);
+	return (NNG_OK);
 }
 
-static int
-tlstran_ep_init_listener(void **lp, nni_url *url, nni_listener *nlistener)
+static nng_err
+tlstran_ep_init_listener(void *arg, nng_url *url, nni_listener *nlistener)
 {
-	tlstran_ep *ep;
-	int         rv;
-	uint16_t    af;
-	char       *host = url->u_hostname;
-	nni_aio    *aio;
+	tlstran_ep *ep = arg;
+	nng_err     rv;
 	nni_sock   *sock = nni_listener_sock(nlistener);
 
-	if (strcmp(url->u_scheme, "tls+tcp") == 0) {
-		af = NNG_AF_UNSPEC;
-	} else if (strcmp(url->u_scheme, "tls+tcp4") == 0) {
-		af = NNG_AF_INET;
-#ifdef NNG_ENABLE_IPV6
-	} else if (strcmp(url->u_scheme, "tls+tcp6") == 0) {
-		af = NNG_AF_INET6;
-#endif
-	} else {
-		return (NNG_EADDRINVAL);
-	}
+	tlstran_ep_init(ep, sock, tlstran_accept_cb);
+	ep->nlistener = nlistener;
 
 	if ((strlen(url->u_path) != 0) && (strcmp(url->u_path, "/") != 0)) {
 		return (NNG_EADDRINVAL);
@@ -905,44 +768,19 @@ tlstran_ep_init_listener(void **lp, nni_url *url, nni_listener *nlistener)
 	    (url->u_query != NULL)) {
 		return (NNG_EADDRINVAL);
 	}
-	if (((rv = tlstran_ep_init(&ep, url, sock)) != 0) ||
-	    ((rv = nni_aio_alloc(&ep->connaio, tlstran_accept_cb, ep)) != 0) ||
-	    ((rv = nni_aio_alloc(&ep->timeaio, tlstran_timer_cb, ep)) != 0)) {
+	if ((rv = nng_stream_listener_alloc_url(&ep->listener, url)) !=
+	    NNG_OK) {
 		return (rv);
 	}
 
-	ep->authmode = NNG_TLS_AUTH_MODE_NONE;
-
-	if (strlen(host) == 0) {
-		host = NULL;
-	}
-
-	if ((rv = nni_aio_alloc(&aio, NULL, NULL)) != 0) {
-		tlstran_ep_fini(ep);
-		return (rv);
-	}
-	nni_resolv_ip(host, url->u_port, af, true, &ep->sa, aio);
-	nni_aio_wait(aio);
-	rv = nni_aio_result(aio);
-	nni_aio_free(aio);
-
-	if ((rv != 0) ||
-	    ((rv = nng_stream_listener_alloc_url(&ep->listener, url)) != 0) ||
-	    ((rv = nni_stream_listener_set(ep->listener, NNG_OPT_TLS_AUTH_MODE,
-	          &ep->authmode, sizeof(ep->authmode), NNI_TYPE_INT32)) !=
-	        0)) {
-		tlstran_ep_fini(ep);
-		return (rv);
-	}
 #ifdef NNG_ENABLE_STATS
 	nni_listener_add_stat(nlistener, &ep->st_rcv_max);
 #endif
-	*lp = ep;
-	return (0);
+	return (NNG_OK);
 }
 
 static void
-tlstran_ep_cancel(nni_aio *aio, void *arg, int rv)
+tlstran_ep_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	tlstran_ep *ep = arg;
 	nni_mtx_lock(&ep->mtx);
@@ -957,12 +795,8 @@ static void
 tlstran_ep_connect(void *arg, nni_aio *aio)
 {
 	tlstran_ep *ep = arg;
-	int         rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
-
+	nni_aio_reset(aio);
 	nni_mtx_lock(&ep->mtx);
 	if (ep->closed) {
 		nni_mtx_unlock(&ep->mtx);
@@ -974,25 +808,30 @@ tlstran_ep_connect(void *arg, nni_aio *aio)
 		nni_aio_finish_error(aio, NNG_EBUSY);
 		return;
 	}
-	if ((rv = nni_aio_schedule(aio, tlstran_ep_cancel, ep)) != 0) {
+	if (!nni_aio_start(aio, tlstran_ep_cancel, ep)) {
 		nni_mtx_unlock(&ep->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	ep->useraio = aio;
 
-	nng_stream_dialer_dial(ep->dialer, ep->connaio);
+	nng_stream_dialer_dial(ep->dialer, &ep->connaio);
 	nni_mtx_unlock(&ep->mtx);
 }
 
-static int
-tlstran_ep_bind(void *arg)
+static nng_err
+tlstran_ep_bind(void *arg, nng_url *url)
 {
 	tlstran_ep *ep = arg;
-	int         rv;
+	nng_err     rv;
 
 	nni_mtx_lock(&ep->mtx);
 	rv = nng_stream_listener_listen(ep->listener);
+	if (rv == NNG_OK) {
+		int port;
+		nng_stream_listener_get_int(
+		    ep->listener, NNG_OPT_BOUND_PORT, &port);
+		url->u_port = (uint32_t) port;
+	}
 	nni_mtx_unlock(&ep->mtx);
 
 	return (rv);
@@ -1002,11 +841,8 @@ static void
 tlstran_ep_accept(void *arg, nni_aio *aio)
 {
 	tlstran_ep *ep = arg;
-	int         rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 	nni_mtx_lock(&ep->mtx);
 	if (ep->closed) {
 		nni_mtx_unlock(&ep->mtx);
@@ -1018,28 +854,28 @@ tlstran_ep_accept(void *arg, nni_aio *aio)
 		nni_aio_finish_error(aio, NNG_EBUSY);
 		return;
 	}
-	if ((rv = nni_aio_schedule(aio, tlstran_ep_cancel, ep)) != 0) {
+	if (!nni_aio_start(aio, tlstran_ep_cancel, ep)) {
 		nni_mtx_unlock(&ep->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	ep->useraio = aio;
 	if (!ep->started) {
 		ep->started = true;
-		nng_stream_listener_accept(ep->listener, ep->connaio);
+		nng_stream_listener_accept(ep->listener, &ep->connaio);
 	} else {
 		tlstran_ep_match(ep);
 	}
 	nni_mtx_unlock(&ep->mtx);
 }
 
-static int
+static nng_err
 tlstran_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_type t)
 {
 	tlstran_ep *ep = arg;
 	size_t      val;
-	int         rv;
-	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAXSZ, t)) == 0) {
+	nng_err     rv;
+	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAX_RECVMAXSZ, t)) ==
+	    NNG_OK) {
 		nni_mtx_lock(&ep->mtx);
 		ep->rcvmax = val;
 		nni_mtx_unlock(&ep->mtx);
@@ -1050,33 +886,14 @@ tlstran_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_type t)
 	return (rv);
 }
 
-static int
+static nng_err
 tlstran_ep_get_recvmaxsz(void *arg, void *v, size_t *szp, nni_type t)
 {
 	tlstran_ep *ep = arg;
-	int         rv;
+	nng_err     rv;
 	nni_mtx_lock(&ep->mtx);
 	rv = nni_copyout_size(ep->rcvmax, v, szp, t);
 	nni_mtx_unlock(&ep->mtx);
-	return (rv);
-}
-
-static int
-tlstran_ep_get_url(void *arg, void *v, size_t *szp, nni_type t)
-{
-	tlstran_ep *ep = arg;
-	char       *s;
-	int         rv;
-	int         port = 0;
-
-	if (ep->listener != NULL) {
-		(void) nng_stream_listener_get_int(
-		    ep->listener, NNG_OPT_TCP_BOUND_PORT, &port);
-	}
-	if ((rv = nni_url_asprintf_port(&s, ep->url, port)) == 0) {
-		rv = nni_copyout_str(s, v, szp, t);
-		nni_strfree(s);
-	}
 	return (rv);
 }
 
@@ -1086,12 +903,12 @@ static const nni_option tlstran_pipe_opts[] = {
 	},
 };
 
-static int
+static nng_err
 tlstran_pipe_getopt(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
 	tlstran_pipe *p = arg;
-	int           rv;
+	nng_err       rv;
 
 	if ((rv = nni_stream_get(p->tls, name, buf, szp, t)) == NNG_ENOTSUP) {
 		rv = nni_getopt(tlstran_pipe_opts, name, p, buf, szp, t);
@@ -1099,15 +916,33 @@ tlstran_pipe_getopt(
 	return (rv);
 }
 
+static nng_err
+tlstran_pipe_peer_cert(void *arg, nng_tls_cert **certp)
+{
+	tlstran_pipe *p = arg;
+
+	return (nng_stream_peer_cert(p->tls, certp));
+}
+
+static size_t
+tlstran_pipe_size(void)
+{
+	return (sizeof(tlstran_pipe));
+}
+
 static nni_sp_pipe_ops tlstran_pipe_ops = {
-	.p_init   = tlstran_pipe_init,
-	.p_fini   = tlstran_pipe_fini,
-	.p_stop   = tlstran_pipe_stop,
-	.p_send   = tlstran_pipe_send,
-	.p_recv   = tlstran_pipe_recv,
-	.p_close  = tlstran_pipe_close,
-	.p_peer   = tlstran_pipe_peer,
-	.p_getopt = tlstran_pipe_getopt,
+	.p_size      = tlstran_pipe_size,
+	.p_init      = tlstran_pipe_init,
+	.p_fini      = tlstran_pipe_fini,
+	.p_stop      = tlstran_pipe_stop,
+	.p_send      = tlstran_pipe_send,
+	.p_recv      = tlstran_pipe_recv,
+	.p_close     = tlstran_pipe_close,
+	.p_peer      = tlstran_pipe_peer,
+	.p_getopt    = tlstran_pipe_getopt,
+	.p_peer_cert = tlstran_pipe_peer_cert,
+	.p_peer_addr = tlstran_pipe_peer_addr,
+	.p_self_addr = tlstran_pipe_self_addr,
 };
 
 static nni_option tlstran_ep_options[] = {
@@ -1117,19 +952,15 @@ static nni_option tlstran_ep_options[] = {
 	    .o_set  = tlstran_ep_set_recvmaxsz,
 	},
 	{
-	    .o_name = NNG_OPT_URL,
-	    .o_get  = tlstran_ep_get_url,
-	},
-	{
 	    .o_name = NULL,
 	},
 };
 
-static int
+static nng_err
 tlstran_dialer_getopt(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
-	int         rv;
+	nng_err     rv;
 	tlstran_ep *ep = arg;
 
 	rv = nni_stream_dialer_get(ep->dialer, name, buf, szp, t);
@@ -1139,11 +970,11 @@ tlstran_dialer_getopt(
 	return (rv);
 }
 
-static int
+static nng_err
 tlstran_dialer_setopt(
     void *arg, const char *name, const void *buf, size_t sz, nni_type t)
 {
-	int         rv;
+	nng_err     rv;
 	tlstran_ep *ep = arg;
 
 	rv = nni_stream_dialer_set(
@@ -1154,11 +985,19 @@ tlstran_dialer_setopt(
 	return (rv);
 }
 
-static int
+static nng_err
+tlstran_dialer_bind(void *arg, const nng_sockaddr *sa)
+{
+	tlstran_ep *ep = arg;
+
+	return (nng_stream_dialer_bind(ep->dialer, sa));
+}
+
+static nng_err
 tlstran_listener_get(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
-	int         rv;
+	nng_err     rv;
 	tlstran_ep *ep = arg;
 
 	rv = nni_stream_listener_get(ep->listener, name, buf, szp, t);
@@ -1168,7 +1007,7 @@ tlstran_listener_get(
 	return (rv);
 }
 
-static int
+static nng_err
 tlstran_listener_set(
     void *arg, const char *name, const void *buf, size_t sz, nni_type t)
 {
@@ -1183,23 +1022,60 @@ tlstran_listener_set(
 	return (rv);
 }
 
+static nng_err
+tlstran_listener_set_tls(void *arg, nng_tls_config *cfg)
+{
+	tlstran_ep *ep = arg;
+	return (nni_stream_listener_set_tls(ep->listener, cfg));
+}
+
+static nng_err
+tlstran_listener_get_tls(void *arg, nng_tls_config **cfgp)
+{
+	tlstran_ep *ep = arg;
+	return (nni_stream_listener_get_tls(ep->listener, cfgp));
+}
+
+static nng_err
+tlstran_dialer_set_tls(void *arg, nng_tls_config *cfg)
+{
+	tlstran_ep *ep = arg;
+	return (nni_stream_dialer_set_tls(ep->dialer, cfg));
+}
+
+static nng_err
+tlstran_dialer_get_tls(void *arg, nng_tls_config **cfgp)
+{
+	tlstran_ep *ep = arg;
+	return (nni_stream_dialer_get_tls(ep->dialer, cfgp));
+}
+
 static nni_sp_dialer_ops tlstran_dialer_ops = {
+	.d_size    = sizeof(tlstran_ep),
 	.d_init    = tlstran_ep_init_dialer,
 	.d_fini    = tlstran_ep_fini,
 	.d_connect = tlstran_ep_connect,
 	.d_close   = tlstran_ep_close,
+	.d_stop    = tlstran_ep_stop,
+	.d_bind    = tlstran_dialer_bind,
 	.d_getopt  = tlstran_dialer_getopt,
 	.d_setopt  = tlstran_dialer_setopt,
+	.d_get_tls = tlstran_dialer_get_tls,
+	.d_set_tls = tlstran_dialer_set_tls,
 };
 
 static nni_sp_listener_ops tlstran_listener_ops = {
-	.l_init   = tlstran_ep_init_listener,
-	.l_fini   = tlstran_ep_fini,
-	.l_bind   = tlstran_ep_bind,
-	.l_accept = tlstran_ep_accept,
-	.l_close  = tlstran_ep_close,
-	.l_getopt = tlstran_listener_get,
-	.l_setopt = tlstran_listener_set,
+	.l_size    = sizeof(tlstran_ep),
+	.l_init    = tlstran_ep_init_listener,
+	.l_fini    = tlstran_ep_fini,
+	.l_bind    = tlstran_ep_bind,
+	.l_accept  = tlstran_ep_accept,
+	.l_close   = tlstran_ep_close,
+	.l_stop    = tlstran_ep_stop,
+	.l_getopt  = tlstran_listener_get,
+	.l_setopt  = tlstran_listener_set,
+	.l_set_tls = tlstran_listener_set_tls,
+	.l_get_tls = tlstran_listener_get_tls,
 };
 
 static nni_sp_tran tls_tran = {
@@ -1230,12 +1106,6 @@ static nni_sp_tran tls6_tran = {
 	.tran_fini     = tlstran_fini,
 };
 #endif
-
-int
-nng_tls_register(void)
-{
-	return (nni_init());
-}
 
 void
 nni_sp_tls_register(void)

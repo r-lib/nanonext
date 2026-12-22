@@ -50,7 +50,7 @@ When the result is needed, call the recvAio using `call_aio()` to retrieve the v
 
 ``` r
 call_aio(aio)$data |> str()
-#>  num [1:100000000] -0.75 -0.524 0.122 1.186 1.651 ...
+#>  num [1:100000000] -0.56245 -0.54614 -0.00386 1.14957 -0.22957 ...
 ```
 
 Since `call_aio()` blocks, alternatively query `aio$data` directly, which returns 'unresolved' (logical NA) if incomplete.
@@ -202,7 +202,7 @@ close(c2)
 
 ```
 
-While the device runs, its `$result` is 'unresolved' (logical NA). Stop it with `stop_aio()`, or by closing either Socket, and the result resolves to an 'errorValue'.
+While the device runs, its `$result` is 'unresolved' (logical NA), and it owns both Sockets. Stop it with `stop_aio()`: this closes both Sockets, and the result resolves to an 'errorValue'.
 
 
 ``` r
@@ -212,8 +212,4 @@ d$result
 stop_aio(d)
 d$result
 #> 'errorValue' int 20 | Operation canceled
-
-close(front)
-close(back)
-
 ```

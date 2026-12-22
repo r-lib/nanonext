@@ -29,7 +29,8 @@ jobs:
           - {os: macOS-latest,     r: 'release'}
           - {os: macOS-latest,   r: 'oldrel-2'}
           - {os: windows-latest,   r: 'release'}
-          - {os: windows-latest,   r: 'oldrel-5'}
+          # Minimum supported R version, using Rtools42
+          - {os: windows-latest,   r: '4.2'}
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}

@@ -190,6 +190,19 @@ run_event_loop <- function(timeout = Inf) later::run_now(timeout / 1000)
 #' @details If the callback throws an error, a 500 Internal Server Error
 #'   response is returned to the client.
 #'
+#' @section HTTP Limits:
+#'
+#' Values longer than the following are truncated without error: 31 bytes for the
+#' HTTP method, 1023 bytes for a handler `path`, and for headers, 127 bytes for
+#' 'Content-Type', 23 bytes for 'Content-Length' and 259 bytes for a request
+#' 'Host'. Two handlers which are the same after truncation conflict, causing
+#' [http_server()] to error. For a longer URI, use `prefix = TRUE` to match a
+#' parent path.
+#'
+#' Request headers which are repeated are combined in order as a single value,
+#' separated by `", "`. The exceptions are 'Content-Type', 'Content-Length' and
+#' 'Host', which take the last value received. 'Host' always comes first.
+#'
 #' @seealso [handler_ws()] for WebSocket handlers. Static handlers:
 #'   [handler_file()], [handler_directory()], [handler_inline()],
 #'   [handler_redirect()].
@@ -236,6 +249,8 @@ handler <- function(path, callback, method = "GET", prefix = FALSE) {
 #'   When FALSE: incoming `data` is raw vector, outgoing data should be raw vector.
 #'
 #' @return A handler object for use with [http_server()].
+#'
+#' @inheritSection handler HTTP Limits
 #'
 #' @section Connection Object:
 #' The `ws` object passed to callbacks has the following fields and methods:
@@ -451,6 +466,8 @@ print.nanoWsConn <- function(x, ...) {
 #' @param prefix \[default FALSE\] Logical, if TRUE matches path as a prefix.
 #'
 #' @return A handler object for use with [http_server()].
+#'
+#' @inheritSection handler HTTP Limits
 #'
 #' @section Connection Object:
 #' The `conn` object passed to callbacks has these methods:

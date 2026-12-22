@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,10 +8,20 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdlib.h>
+#include "../../../core/aio.h"
+#include "../../../core/defs.h"
+#include "../../../core/idhash.h"
+#include "../../../core/message.h"
+#include "../../../core/msgqueue.h"
+#include "../../../core/pipe.h"
+#include "../../../core/protocol.h"
+#include "../../../core/socket.h"
+#include "../../../core/stats.h"
 
-#include "core/nng_impl.h"
-#include "nng/protocol/pair1/pair.h"
+#define PAIR1_SELF_NAME "pair1"
+#define PAIR1_PEER_NAME "pair1"
+#define PAIR1_SELF 0x11
+#define PAIR1_PEER 0x11
 
 #ifdef NNG_ENABLE_STATS
 #define BUMP_STAT(x) nni_stat_inc(x, 1)
@@ -218,12 +228,12 @@ pair1poly_pipe_start(void *arg)
 	int             rv;
 
 	nni_mtx_lock(&s->mtx);
-	if (nni_pipe_peer(p->pipe) != NNG_PAIR1_PEER) {
+	if (nni_pipe_peer(p->pipe) != PAIR1_PEER) {
 		nni_mtx_unlock(&s->mtx);
 		BUMP_STAT(&s->stat_reject_mismatch);
 		nng_log_warn("NNG-PEER-MISMATCH",
 		    "Peer protocol mismatch: %d != %d, rejected.",
-		    nni_pipe_peer(p->pipe), NNG_PAIR1_PEER);
+		    nni_pipe_peer(p->pipe), PAIR1_PEER);
 		return (NNG_EPROTO);
 	}
 
@@ -275,7 +285,7 @@ pair1poly_pipe_recv_cb(void *arg)
 	nni_pipe       *pipe = p->pipe;
 	size_t          len;
 
-	if (nni_aio_result(&p->aio_recv) != 0) {
+	if (nni_aio_result(&p->aio_recv) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
@@ -317,7 +327,7 @@ pair1poly_sock_get_cb(void *arg)
 	nni_msg        *msg;
 	uint32_t        id;
 
-	if (nni_aio_result(&s->aio_get) != 0) {
+	if (nni_aio_result(&s->aio_get) != NNG_OK) {
 		return;
 	}
 
@@ -347,7 +357,7 @@ pair1poly_pipe_put_cb(void *arg)
 {
 	pair1poly_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_put) != 0) {
+	if (nni_aio_result(&p->aio_put) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_put));
 		nni_aio_set_msg(&p->aio_put, NULL);
 		nni_pipe_close(p->pipe);
@@ -362,7 +372,7 @@ pair1poly_pipe_get_cb(void *arg)
 	pair1poly_pipe *p = arg;
 	nni_msg        *msg;
 
-	if (nni_aio_result(&p->aio_get) != 0) {
+	if (nni_aio_result(&p->aio_get) != NNG_OK) {
 		nni_pipe_close(p->pipe);
 		return;
 	}
@@ -383,7 +393,7 @@ pair1poly_pipe_send_cb(void *arg)
 {
 	pair1poly_pipe *p = arg;
 
-	if (nni_aio_result(&p->aio_send) != 0) {
+	if (nni_aio_result(&p->aio_send) != NNG_OK) {
 		nni_msg_free(nni_aio_get_msg(&p->aio_send));
 		nni_aio_set_msg(&p->aio_send, NULL);
 		nni_pipe_close(p->pipe);
@@ -406,28 +416,29 @@ pair1poly_sock_close(void *arg)
 	nni_aio_close(&s->aio_get);
 }
 
-static int
+static nng_err
 pair1poly_set_max_ttl(void *arg, const void *buf, size_t sz, nni_opt_type t)
 {
 	pair1poly_sock *s = arg;
-	int             rv;
+	nng_err         rv;
 	int             ttl;
 
-	if ((rv = nni_copyin_int(&ttl, buf, sz, 1, NNI_MAX_MAX_TTL, t)) == 0) {
+	if ((rv = nni_copyin_int(&ttl, buf, sz, 1, NNI_MAX_MAX_TTL, t)) ==
+	    NNG_OK) {
 		nni_atomic_set(&s->ttl, ttl);
 	}
 
 	return (rv);
 }
 
-static int
+static nng_err
 pair1poly_get_max_ttl(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	pair1poly_sock *s = arg;
 	return (nni_copyout_int(nni_atomic_get(&s->ttl), buf, szp, t));
 }
 
-static int
+static nng_err
 pair1poly_get_poly(void *arg, void *buf, size_t *szp, nni_opt_type t)
 {
 	NNI_ARG_UNUSED(arg);
@@ -487,9 +498,8 @@ static nni_proto_sock_ops pair1poly_sock_ops = {
 };
 
 static nni_proto pair1poly_proto = {
-	.proto_version  = NNI_PROTOCOL_VERSION,
-	.proto_self     = { NNG_PAIR1_SELF, NNG_PAIR1_SELF_NAME },
-	.proto_peer     = { NNG_PAIR1_PEER, NNG_PAIR1_PEER_NAME },
+	.proto_self     = { PAIR1_SELF, PAIR1_SELF_NAME },
+	.proto_peer     = { PAIR1_PEER, PAIR1_PEER_NAME },
 	.proto_flags    = NNI_PROTO_FLAG_SNDRCV,
 	.proto_sock_ops = &pair1poly_sock_ops,
 	.proto_pipe_ops = &pair1poly_pipe_ops,

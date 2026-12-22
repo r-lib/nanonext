@@ -1,6 +1,5 @@
 // nanonext - C level - Socket and Stream Constructors -------------------------
 
-#define NANONEXT_PROTOCOLS
 #include "nanonext.h"
 
 // finalizers ------------------------------------------------------------------
@@ -8,6 +7,7 @@
 static void stream_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_stream *xp = (nano_stream *) NANO_PTR(xptr);
   nng_stream_close(xp->stream);
   nng_stream_free(xp->stream);
@@ -33,11 +33,10 @@ SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP au
   size_t slen = strlen(pro);
 
   const char *pname;
+  int (*opener)(nng_socket *);
   int xc;
   SEXP socket;
-
-  nng_socket *sock = malloc(sizeof(nng_socket));
-  NANO_ENSURE_ALLOC(sock);
+  nano_socket *sock = NULL;
 
   switch (slen) {
   case 1:
@@ -45,28 +44,28 @@ SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP au
   case 3:
     if (!memcmp(pro, "bus", slen)) {
       pname = "bus";
-      xc = rw ? nng_bus0_open_raw(sock) : nng_bus0_open(sock);
+      opener = rw ? nng_bus0_open_raw : nng_bus0_open;
       break;
     }
     if (slen > 2) {
       if (!memcmp(pro, "pub", slen)) {
         pname = "pub";
-        xc = rw ? nng_pub0_open_raw(sock) : nng_pub0_open(sock);
+        opener = rw ? nng_pub0_open_raw : nng_pub0_open;
         break;
       }
       if (!memcmp(pro, "sub", slen)) {
         pname = "sub";
-        xc = rw ? nng_sub0_open_raw(sock) : nng_sub0_open(sock);
+        opener = rw ? nng_sub0_open_raw : nng_sub0_open;
         break;
       }
       if (!memcmp(pro, "req", slen)) {
         pname = "req";
-        xc = rw ? nng_req0_open_raw(sock) : nng_req0_open(sock);
+        opener = rw ? nng_req0_open_raw : nng_req0_open;
         break;
       }
       if (!memcmp(pro, "rep", slen)) {
         pname = "rep";
-        xc = rw ? nng_rep0_open_raw(sock) : nng_rep0_open(sock);
+        opener = rw ? nng_rep0_open_raw : nng_rep0_open;
         break;
       }
     }
@@ -74,23 +73,23 @@ SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP au
     if (slen > 1) {
       if (!memcmp(pro, "pair", slen)) {
         pname = "pair";
-        xc = rw ? nng_pair0_open_raw(sock) : nng_pair0_open(sock);
+        opener = rw ? nng_pair0_open_raw : nng_pair0_open;
         break;
       }
       if (!memcmp(pro, "poly", slen)) {
         pname = "poly";
-        xc = rw ? nng_pair1_open_raw(sock) : nng_pair1_open_poly(sock);
+        opener = rw ? nng_pair1_open_raw : nng_pair1_open_poly;
         break;
       }
       if (slen > 2) {
         if (!memcmp(pro, "push", slen)) {
           pname = "push";
-          xc = rw ? nng_push0_open_raw(sock) : nng_push0_open(sock);
+          opener = rw ? nng_push0_open_raw : nng_push0_open;
           break;
         }
         if (!memcmp(pro, "pull", slen)) {
           pname = "pull";
-          xc = rw ? nng_pull0_open_raw(sock) : nng_pull0_open(sock);
+          opener = rw ? nng_pull0_open_raw : nng_pull0_open;
           break;
         }
       }
@@ -101,29 +100,28 @@ SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP au
   case 8:
     if (slen > 2 && !memcmp(pro, "surveyor", slen)) {
       pname = "surveyor";
-      xc = rw ? nng_surveyor0_open_raw(sock) : nng_surveyor0_open(sock);
+      opener = rw ? nng_surveyor0_open_raw : nng_surveyor0_open;
       break;
     }
   case 9:
   case 10:
     if (slen > 2 && !memcmp(pro, "respondent", slen)) {
       pname = "respondent";
-      xc = rw ? nng_respondent0_open_raw(sock) : nng_respondent0_open(sock);
+      opener = rw ? nng_respondent0_open_raw : nng_respondent0_open;
       break;
     }
   default:
-    free(sock);
     Rf_error("`protocol` should be one of: bus, pair, poly, push, pull, pub, sub, req, rep, surveyor, respondent");
   }
 
-  if (xc)
-    goto failmem;
+  if ((xc = nano_socket_open(&sock, opener)))
+    ERROR_OUT(xc);
 
   PROTECT(socket = R_MakeExternalPtr(sock, nano_SocketSymbol, R_NilValue));
   R_RegisterCFinalizerEx(socket, socket_finalizer, TRUE);
 
   NANO_CLASS2(socket, "nanoSocket", "nano");
-  Rf_setAttrib(socket, nano_IdSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(socket, nano_IdSymbol, Rf_ScalarInteger(nng_socket_id(sock->sock)));
   Rf_setAttrib(socket, nano_ProtocolSymbol, Rf_mkString(pname));
   Rf_setAttrib(socket, nano_StateSymbol, Rf_mkString("opened"));
 
@@ -144,9 +142,26 @@ SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP au
   UNPROTECT(1);
   return socket;
 
-  failmem:
-  free(sock);
-  ERROR_OUT(xc);
+}
+
+// a socket is closed by its owner only: the caller unless a device holds it,
+// in which case the device closes it on stopping
+static int nano_socket_close(nano_socket *ns) {
+
+  nng_mtx_lock(nano_dev_mtx);
+  const nano_sock_state state = ns->state;
+  if (state == NANO_SOCK_CALLER)
+    ns->state = NANO_SOCK_STOPPED;
+  nng_mtx_unlock(nano_dev_mtx);
+
+  switch (state) {
+  case NANO_SOCK_CALLER:
+    return nng_socket_close(ns->sock);
+  case NANO_SOCK_STOPPED:
+    return NNG_ECLOSED;
+  default:
+    return NNG_EBUSY;
+  }
 
 }
 
@@ -155,8 +170,7 @@ SEXP rnng_close(SEXP socket) {
   if (NANO_PTR_CHECK(socket, nano_SocketSymbol))
     Rf_error("`socket` is not a valid Socket");
 
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
-  const int xc = nng_close(*sock);
+  const int xc = nano_socket_close((nano_socket *) NANO_PTR(socket));
   if (xc)
     ERROR_RET(xc);
 
@@ -173,7 +187,7 @@ SEXP rnng_reap(SEXP con) {
     xc = nng_ctx_close(*(nng_ctx *) NANO_PTR(con));
 
   } else if (!NANO_PTR_CHECK(con, nano_SocketSymbol)) {
-    xc = nng_close(*(nng_socket *) NANO_PTR(con));
+    xc = nano_socket_close((nano_socket *) NANO_PTR(con));
 
   } else if (!NANO_PTR_CHECK(con, nano_ListenerSymbol)) {
     xc = nng_listener_close(*(nng_listener *) NANO_PTR(con));
@@ -217,7 +231,8 @@ static SEXP nano_stream_dial(SEXP url, SEXP textframes, SEXP headers, SEXP tls, 
       (xc = nng_aio_alloc(&aiop, NULL, NULL)))
     goto fail;
 
-  if (!strcmp(up->u_scheme, "ws") || !strcmp(up->u_scheme, "wss")) {
+  const char *scheme = nng_url_scheme(up);
+  if (!strcmp(scheme, "ws") || !strcmp(scheme, "wss")) {
     nst->msgmode = 1;
     if ((xc = nng_stream_dialer_set_bool(nst->endpoint.dial, "ws:msgmode", 1)))
       goto fail;
@@ -234,7 +249,7 @@ static SEXP nano_stream_dial(SEXP url, SEXP textframes, SEXP headers, SEXP tls, 
         for (R_xlen_t i = 0; i < hlen; i++) {
           const char *name = CHAR(hnames_p[i]);
           char optname[256];
-          snprintf(optname, sizeof(optname), "%s%s", NNG_OPT_WS_REQUEST_HEADER, name);
+          snprintf(optname, sizeof(optname), "%s%s", NNG_OPT_WS_HEADER, name);
           if ((xc = nng_stream_dialer_set_string(nst->endpoint.dial, optname, CHAR(headers_p[i]))))
             goto fail;
         }
@@ -242,13 +257,13 @@ static SEXP nano_stream_dial(SEXP url, SEXP textframes, SEXP headers, SEXP tls, 
     }
   }
 
-  if (!strcmp(up->u_scheme, "wss")) {
+  if (!strcmp(scheme, "wss")) {
 
     if (tls == R_NilValue) {
       if ((xc = nng_tls_config_alloc(&nst->tls, NNG_TLS_MODE_CLIENT)) ||
-          (xc = nng_tls_config_server_name(nst->tls, up->u_hostname)) ||
+          (xc = nng_tls_config_server_name(nst->tls, nng_url_hostname(up))) ||
           (xc = nng_tls_config_auth_mode(nst->tls, NNG_TLS_AUTH_MODE_NONE)) ||
-          (xc = nng_stream_dialer_set_ptr(nst->endpoint.dial, NNG_OPT_TLS_CONFIG, nst->tls)))
+          (xc = nng_stream_dialer_set_tls(nst->endpoint.dial, nst->tls)))
         goto fail;
     } else {
 
@@ -256,9 +271,9 @@ static SEXP nano_stream_dial(SEXP url, SEXP textframes, SEXP headers, SEXP tls, 
       nng_tls_config_hold(nst->tls);
 
       // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
-      xc = nng_tls_config_server_name(nst->tls, up->u_hostname);
+      xc = nng_tls_config_server_name(nst->tls, nng_url_hostname(up));
       if (xc == NNG_EBUSY) xc = 0;
-      if (xc || (xc = nng_stream_dialer_set_ptr(nst->endpoint.dial, NNG_OPT_TLS_CONFIG, nst->tls)))
+      if (xc || (xc = nng_stream_dialer_set_tls(nst->endpoint.dial, nst->tls)))
         goto fail;
     }
 
@@ -320,7 +335,8 @@ static SEXP nano_stream_listen(SEXP url, SEXP textframes, SEXP tls, SEXP buffer)
       (xc = nng_aio_alloc(&aiop, NULL, NULL)))
     goto fail;
 
-  if (!strcmp(up->u_scheme, "ws") || !strcmp(up->u_scheme, "wss")) {
+  const char *scheme = nng_url_scheme(up);
+  if (!strcmp(scheme, "ws") || !strcmp(scheme, "wss")) {
     nst->msgmode = 1;
     if ((xc = nng_stream_listener_set_bool(nst->endpoint.list, "ws:msgmode", 1)))
       goto fail;
@@ -330,12 +346,12 @@ static SEXP nano_stream_listen(SEXP url, SEXP textframes, SEXP tls, SEXP buffer)
       goto fail;
   }
 
-  if (!strcmp(up->u_scheme, "wss")) {
+  if (!strcmp(scheme, "wss")) {
 
     if (tls == R_NilValue) {
       if ((xc = nng_tls_config_alloc(&nst->tls, NNG_TLS_MODE_SERVER)) ||
           (xc = nng_tls_config_auth_mode(nst->tls, NNG_TLS_AUTH_MODE_NONE)) ||
-          (xc = nng_stream_listener_set_ptr(nst->endpoint.list, NNG_OPT_TLS_CONFIG, nst->tls)))
+          (xc = nng_stream_listener_set_tls(nst->endpoint.list, nst->tls)))
         goto fail;
     } else {
 
@@ -343,9 +359,9 @@ static SEXP nano_stream_listen(SEXP url, SEXP textframes, SEXP tls, SEXP buffer)
       nng_tls_config_hold(nst->tls);
 
       // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
-      xc = nng_tls_config_server_name(nst->tls, up->u_hostname);
+      xc = nng_tls_config_server_name(nst->tls, nng_url_hostname(up));
       if (xc == NNG_EBUSY) xc = 0;
-      if (xc || (xc = nng_stream_listener_set_ptr(nst->endpoint.list, NNG_OPT_TLS_CONFIG, nst->tls)))
+      if (xc || (xc = nng_stream_listener_set_tls(nst->endpoint.list, nst->tls)))
         goto fail;
     }
 

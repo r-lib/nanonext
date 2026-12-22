@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -11,8 +11,8 @@
 #ifndef CORE_REAP_H
 #define CORE_REAP_H
 
-#include "core/defs.h"
-#include "core/list.h"
+#include "defs.h"
+#include "list.h"
 
 typedef struct nni_reap_node nni_reap_node;
 struct nni_reap_node {
@@ -30,7 +30,7 @@ struct nni_reap_list {
 
 extern void nni_reap(nni_reap_list *, void *);
 
-extern void nni_reap_drain(void);
+extern bool nni_reap_sys_drain(void);
 
 extern int  nni_reap_sys_init(void);
 extern void nni_reap_sys_fini(void);

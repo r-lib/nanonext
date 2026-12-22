@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 //
 // This software is supplied under the terms of the MIT License, a
 // copy of which should be located in the distribution where this
@@ -9,28 +9,48 @@
 
 #include <string.h>
 
-#include "core/nng_impl.h"
-#include <nng/supplemental/tls/tls.h>
+#include "aio.h"
+#include "defs.h"
+#include "platform.h"
+#include "sockfd.h"
+#include "tcp.h"
+#include "url.h"
 
-#include "core/sockfd.h"
-#include "core/tcp.h"
-#include "supplemental/tls/tls_api.h"
-#include "supplemental/websocket/websocket.h"
+#include "../supplemental/tls/tls_api.h"
+#include "../supplemental/websocket/websocket.h"
 
 static struct {
 	const char *scheme;
-	int         (*dialer_alloc)(nng_stream_dialer **, const nng_url *);
-	int         (*listener_alloc)(nng_stream_listener **, const nng_url *);
+	nng_err (*dialer_alloc)(nng_stream_dialer **, const nng_url *);
+	nng_err (*listener_alloc)(nng_stream_listener **, const nng_url *);
 
 } stream_drivers[] = {
+#ifdef NNG_PLATFORM_POSIX
 	{
 	    .scheme         = "ipc",
 	    .dialer_alloc   = nni_ipc_dialer_alloc,
 	    .listener_alloc = nni_ipc_listener_alloc,
 	},
-#ifdef NNG_PLATFORM_POSIX
 	{
 	    .scheme         = "unix",
+	    .dialer_alloc   = nni_ipc_dialer_alloc,
+	    .listener_alloc = nni_ipc_listener_alloc,
+	},
+#elif defined(NNG_HAVE_UNIX_SOCKETS)
+	{
+	    .scheme         = "unix",
+	    .dialer_alloc   = nni_unix_dialer_alloc,
+	    .listener_alloc = nni_unix_listener_alloc,
+	},
+#endif
+#ifdef NNG_PLATFORM_WINDOWS
+	{
+	    .scheme         = "winpipe",
+	    .dialer_alloc   = nni_ipc_dialer_alloc,
+	    .listener_alloc = nni_ipc_listener_alloc,
+	},
+	{
+	    .scheme         = "ipc",
 	    .dialer_alloc   = nni_ipc_dialer_alloc,
 	    .listener_alloc = nni_ipc_listener_alloc,
 	},
@@ -113,13 +133,31 @@ static struct {
 void
 nng_stream_close(nng_stream *s)
 {
-	s->s_close(s);
+	if (s != NULL) {
+		s->s_close(s);
+	}
+}
+
+void
+nng_stream_stop(nng_stream *s)
+{
+	if (s != NULL) {
+		s->s_stop(s);
+	}
 }
 
 void
 nng_stream_free(nng_stream *s)
 {
 	if (s != NULL) {
+		NNI_ASSERT(s->s_close != NULL);
+		NNI_ASSERT(s->s_stop != NULL);
+		NNI_ASSERT(s->s_send != NULL);
+		NNI_ASSERT(s->s_recv != NULL);
+		NNI_ASSERT(s->s_free != NULL);
+		NNI_ASSERT(s->s_peer_addr != NULL);
+		NNI_ASSERT(s->s_self_addr != NULL);
+
 		s->s_free(s);
 	}
 }
@@ -127,33 +165,38 @@ nng_stream_free(nng_stream *s)
 void
 nng_stream_send(nng_stream *s, nng_aio *aio)
 {
+	nni_aio_reset(aio);
 	s->s_send(s, aio);
 }
 
 void
 nng_stream_recv(nng_stream *s, nng_aio *aio)
 {
+	nni_aio_reset(aio);
 	s->s_recv(s, aio);
 }
 
-int
+nng_err
 nni_stream_get(
     nng_stream *s, const char *nm, void *data, size_t *szp, nni_type t)
 {
 	return (s->s_get(s, nm, data, szp, t));
 }
 
-int
-nni_stream_set(
-    nng_stream *s, const char *nm, const void *data, size_t sz, nni_type t)
-{
-	return (s->s_set(s, nm, data, sz, t));
-}
-
 void
 nng_stream_dialer_close(nng_stream_dialer *d)
 {
-	d->sd_close(d);
+	if (d != NULL) {
+		d->sd_close(d);
+	}
+}
+
+void
+nng_stream_dialer_stop(nng_stream_dialer *d)
+{
+	if (d != NULL) {
+		d->sd_stop(d);
+	}
 }
 
 void
@@ -170,15 +213,21 @@ nng_stream_dialer_dial(nng_stream_dialer *d, nng_aio *aio)
 	d->sd_dial(d, aio);
 }
 
-int
+nng_err
+nng_stream_dialer_bind(nng_stream_dialer *d, const nng_sockaddr *sa)
+{
+	if ((d == NULL) || (sa == NULL)) {
+		return (NNG_EINVAL);
+	}
+	if (d->sd_bind == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->sd_bind(d, sa));
+}
+
+nng_err
 nng_stream_dialer_alloc_url(nng_stream_dialer **dp, const nng_url *url)
 {
-	int rv;
-
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
-
 	for (int i = 0; stream_drivers[i].scheme != NULL; i++) {
 		if (strcmp(stream_drivers[i].scheme, url->u_scheme) == 0) {
 			return (stream_drivers[i].dialer_alloc(dp, url));
@@ -187,15 +236,12 @@ nng_stream_dialer_alloc_url(nng_stream_dialer **dp, const nng_url *url)
 	return (NNG_ENOTSUP);
 }
 
-int
+nng_err
 nng_stream_dialer_alloc(nng_stream_dialer **dp, const char *uri)
 {
 	nng_url *url;
 	int      rv;
 
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
 	if ((rv = nng_url_parse(&url, uri)) != 0) {
 		return (rv);
 	}
@@ -204,25 +250,54 @@ nng_stream_dialer_alloc(nng_stream_dialer **dp, const char *uri)
 	return (rv);
 }
 
-int
+nng_err
 nni_stream_dialer_get(
     nng_stream_dialer *d, const char *nm, void *data, size_t *szp, nni_type t)
 {
 	return (d->sd_get(d, nm, data, szp, t));
 }
 
-int
+nng_err
 nni_stream_dialer_set(nng_stream_dialer *d, const char *nm, const void *data,
     size_t sz, nni_type t)
 {
 	return (d->sd_set(d, nm, data, sz, t));
 }
 
+nng_err
+nni_stream_dialer_get_tls(nng_stream_dialer *d, nng_tls_config **cfgp)
+{
+	if (d->sd_get_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->sd_get_tls(d, cfgp));
+}
+
+nng_err
+nni_stream_dialer_set_tls(nng_stream_dialer *d, nng_tls_config *cfg)
+{
+	if (d->sd_set_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->sd_set_tls(d, cfg));
+}
+
 void
 nng_stream_listener_close(nng_stream_listener *l)
 {
-	l->sl_close(l);
+	if (l != NULL) {
+		l->sl_close(l);
+	}
 }
+
+void
+nng_stream_listener_stop(nng_stream_listener *l)
+{
+	if (l != NULL) {
+		l->sl_stop(l);
+	}
+}
+
 void
 nng_stream_listener_free(nng_stream_listener *l)
 {
@@ -230,7 +305,7 @@ nng_stream_listener_free(nng_stream_listener *l)
 		l->sl_free(l);
 	}
 }
-int
+nng_err
 nng_stream_listener_listen(nng_stream_listener *l)
 {
 	return (l->sl_listen(l));
@@ -242,29 +317,51 @@ nng_stream_listener_accept(nng_stream_listener *l, nng_aio *aio)
 	l->sl_accept(l, aio);
 }
 
-int
+nng_err
 nni_stream_listener_get(nng_stream_listener *l, const char *nm, void *data,
     size_t *szp, nni_type t)
 {
 	return (l->sl_get(l, nm, data, szp, t));
 }
 
-int
+nng_err
 nni_stream_listener_set(nng_stream_listener *l, const char *nm,
     const void *data, size_t sz, nni_type t)
 {
 	return (l->sl_set(l, nm, data, sz, t));
 }
 
-int
+nng_err
+nni_stream_listener_get_tls(nng_stream_listener *l, nng_tls_config **cfgp)
+{
+	if (l->sl_get_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->sl_get_tls(l, cfgp));
+}
+
+nng_err
+nni_stream_listener_set_tls(nng_stream_listener *l, nng_tls_config *cfg)
+{
+	if (l->sl_set_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->sl_set_tls(l, cfg));
+}
+
+nng_err
+nng_stream_listener_set_security_descriptor(
+    nng_stream_listener *l, void *pdesc)
+{
+	if (l->sl_set_security_descriptor == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (l->sl_set_security_descriptor(l, pdesc));
+}
+
+nng_err
 nng_stream_listener_alloc_url(nng_stream_listener **lp, const nng_url *url)
 {
-	int rv;
-
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
-
 	for (int i = 0; stream_drivers[i].scheme != NULL; i++) {
 		if (strcmp(stream_drivers[i].scheme, url->u_scheme) == 0) {
 			return (stream_drivers[i].listener_alloc(lp, url));
@@ -273,17 +370,13 @@ nng_stream_listener_alloc_url(nng_stream_listener **lp, const nng_url *url)
 	return (NNG_ENOTSUP);
 }
 
-int
+nng_err
 nng_stream_listener_alloc(nng_stream_listener **lp, const char *uri)
 {
 	nng_url *url;
-	int      rv;
+	nng_err  rv;
 
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
-
-	if ((rv = nng_url_parse(&url, uri)) != 0) {
+	if ((rv = nng_url_parse(&url, uri)) != NNG_OK) {
 		return (rv);
 	}
 	rv = nng_stream_listener_alloc_url(lp, url);
@@ -291,275 +384,163 @@ nng_stream_listener_alloc(nng_stream_listener **lp, const char *uri)
 	return (rv);
 }
 
-int
-nng_stream_get(nng_stream *s, const char *n, void *v, size_t *szp)
-{
-	return (nni_stream_get(s, n, v, szp, NNI_TYPE_OPAQUE));
-}
-
-int
+nng_err
 nng_stream_get_int(nng_stream *s, const char *n, int *v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_INT32));
 }
 
-int
+nng_err
 nng_stream_get_bool(nng_stream *s, const char *n, bool *v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_BOOL));
 }
 
-int
+nng_err
 nng_stream_get_size(nng_stream *s, const char *n, size_t *v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_SIZE));
 }
 
-int
+nng_err
 nng_stream_get_uint64(nng_stream *s, const char *n, uint64_t *v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_UINT64));
 }
 
-int
-nng_stream_get_string(nng_stream *s, const char *n, char **v)
+nng_err
+nng_stream_get_string(nng_stream *s, const char *n, const char **v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_STRING));
 }
 
-int
-nng_stream_get_ptr(nng_stream *s, const char *n, void **v)
-{
-	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_POINTER));
-}
-
-int
+nng_err
 nng_stream_get_ms(nng_stream *s, const char *n, nng_duration *v)
 {
 	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_DURATION));
 }
 
-int
-nng_stream_get_addr(nng_stream *s, const char *n, nng_sockaddr *v)
+const nng_sockaddr *
+nng_stream_self_addr(nng_stream *s)
 {
-	return (nni_stream_get(s, n, v, NULL, NNI_TYPE_SOCKADDR));
+	return (s->s_self_addr(s));
 }
 
-int
-nng_stream_dialer_get(
-    nng_stream_dialer *d, const char *n, void *v, size_t *szp)
+const nng_sockaddr *
+nng_stream_peer_addr(nng_stream *s)
 {
-	return (nni_stream_dialer_get(d, n, v, szp, NNI_TYPE_OPAQUE));
+	return (s->s_peer_addr(s));
 }
 
-int
+nng_err
+nng_stream_peer_cert(nng_stream *s, nng_tls_cert **certp)
+{
+	if (s->s_peer_cert == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (s->s_peer_cert(s, certp));
+}
+
+nng_err
 nng_stream_dialer_get_int(nng_stream_dialer *d, const char *n, int *v)
 {
 	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_INT32));
 }
 
-int
+nng_err
 nng_stream_dialer_get_bool(nng_stream_dialer *d, const char *n, bool *v)
 {
 	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_BOOL));
 }
 
-int
+nng_err
 nng_stream_dialer_get_size(nng_stream_dialer *d, const char *n, size_t *v)
 {
 	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_SIZE));
 }
 
-int
-nng_stream_dialer_get_uint64(nng_stream_dialer *d, const char *n, uint64_t *v)
-{
-	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_UINT64));
-}
-
-int
-nng_stream_dialer_get_string(nng_stream_dialer *d, const char *n, char **v)
+nng_err
+nng_stream_dialer_get_string(
+    nng_stream_dialer *d, const char *n, const char **v)
 {
 	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_STRING));
 }
 
-int
-nng_stream_dialer_get_ptr(nng_stream_dialer *d, const char *n, void **v)
-{
-	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_POINTER));
-}
-
-int
+nng_err
 nng_stream_dialer_get_ms(nng_stream_dialer *d, const char *n, nng_duration *v)
 {
 	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_DURATION));
 }
 
-int
-nng_stream_dialer_get_addr(
-    nng_stream_dialer *d, const char *n, nng_sockaddr *v)
+nng_err
+nng_stream_dialer_get_tls(nng_stream_dialer *d, nng_tls_config **cfgp)
 {
-	return (nni_stream_dialer_get(d, n, v, NULL, NNI_TYPE_SOCKADDR));
+	return (nni_stream_dialer_get_tls(d, cfgp));
 }
 
-int
-nng_stream_listener_get(
-    nng_stream_listener *l, const char *n, void *v, size_t *szp)
-{
-	return (nni_stream_listener_get(l, n, v, szp, NNI_TYPE_OPAQUE));
-}
-
-int
+nng_err
 nng_stream_listener_get_int(nng_stream_listener *l, const char *n, int *v)
 {
 	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_INT32));
 }
 
-int
+nng_err
 nng_stream_listener_get_bool(nng_stream_listener *l, const char *n, bool *v)
 {
 	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_BOOL));
 }
 
-int
+nng_err
 nng_stream_listener_get_size(nng_stream_listener *l, const char *n, size_t *v)
 {
 	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_SIZE));
 }
 
-int
-nng_stream_listener_get_uint64(
-    nng_stream_listener *l, const char *n, uint64_t *v)
-{
-	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_UINT64));
-}
-
-int
-nng_stream_listener_get_string(nng_stream_listener *l, const char *n, char **v)
+nng_err
+nng_stream_listener_get_string(
+    nng_stream_listener *l, const char *n, const char **v)
 {
 	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_STRING));
 }
 
-int
-nng_stream_listener_get_ptr(nng_stream_listener *l, const char *n, void **v)
-{
-	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_POINTER));
-}
-
-int
+nng_err
 nng_stream_listener_get_ms(
     nng_stream_listener *l, const char *n, nng_duration *v)
 {
 	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_DURATION));
 }
 
-int
-nng_stream_listener_get_addr(
-    nng_stream_listener *l, const char *n, nng_sockaddr *v)
+nng_err
+nng_stream_listener_get_tls(nng_stream_listener *l, nng_tls_config **cfgp)
 {
-	return (nni_stream_listener_get(l, n, v, NULL, NNI_TYPE_SOCKADDR));
+	return (nni_stream_listener_get_tls(l, cfgp));
 }
 
-int
-nng_stream_set(nng_stream *s, const char *n, const void *v, size_t sz)
-{
-	return (nni_stream_set(s, n, v, sz, NNI_TYPE_OPAQUE));
-}
-
-int
-nng_stream_set_int(nng_stream *s, const char *n, int v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_INT32));
-}
-
-int
-nng_stream_set_bool(nng_stream *s, const char *n, bool v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_BOOL));
-}
-
-int
-nng_stream_set_size(nng_stream *s, const char *n, size_t v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_SIZE));
-}
-
-int
-nng_stream_set_uint64(nng_stream *s, const char *n, uint64_t v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_UINT64));
-}
-
-int
-nng_stream_set_ms(nng_stream *s, const char *n, nng_duration v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_DURATION));
-}
-
-int
-nng_stream_set_ptr(nng_stream *s, const char *n, void *v)
-{
-	return (nni_stream_set(s, n, &v, sizeof(v), NNI_TYPE_POINTER));
-}
-
-int
-nng_stream_set_string(nng_stream *s, const char *n, const char *v)
-{
-	return (nni_stream_set(
-	    s, n, v, v == NULL ? 0 : strlen(v) + 1, NNI_TYPE_STRING));
-}
-
-#ifndef NNG_ELIDE_DEPRECATED
-int
-nng_stream_set_addr(nng_stream *s, const char *n, const nng_sockaddr *v)
-{
-	return (nni_stream_set(s, n, v, sizeof(*v), NNI_TYPE_SOCKADDR));
-}
-#endif
-
-int
-nng_stream_dialer_set(
-    nng_stream_dialer *d, const char *n, const void *v, size_t sz)
-{
-	return (nni_stream_dialer_set(d, n, v, sz, NNI_TYPE_OPAQUE));
-}
-
-int
+nng_err
 nng_stream_dialer_set_int(nng_stream_dialer *d, const char *n, int v)
 {
 	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_INT32));
 }
 
-int
+nng_err
 nng_stream_dialer_set_bool(nng_stream_dialer *d, const char *n, bool v)
 {
 	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_BOOL));
 }
 
-int
+nng_err
 nng_stream_dialer_set_size(nng_stream_dialer *d, const char *n, size_t v)
 {
 	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_SIZE));
 }
 
-int
-nng_stream_dialer_set_uint64(nng_stream_dialer *d, const char *n, uint64_t v)
-{
-	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_UINT64));
-}
-
-int
+nng_err
 nng_stream_dialer_set_ms(nng_stream_dialer *d, const char *n, nng_duration v)
 {
 	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_DURATION));
 }
 
-int
-nng_stream_dialer_set_ptr(nng_stream_dialer *d, const char *n, void *v)
-{
-	return (nni_stream_dialer_set(d, n, &v, sizeof(v), NNI_TYPE_POINTER));
-}
-
-int
+nng_err
 nng_stream_dialer_set_string(
     nng_stream_dialer *d, const char *n, const char *v)
 {
@@ -567,46 +548,31 @@ nng_stream_dialer_set_string(
 	    d, n, v, v == NULL ? 0 : strlen(v) + 1, NNI_TYPE_STRING));
 }
 
-int
-nng_stream_dialer_set_addr(
-    nng_stream_dialer *d, const char *n, const nng_sockaddr *v)
+nng_err
+nng_stream_dialer_set_tls(nng_stream_dialer *d, nng_tls_config *cfg)
 {
-	return (nni_stream_dialer_set(d, n, v, sizeof(*v), NNI_TYPE_SOCKADDR));
+	return (nni_stream_dialer_set_tls(d, cfg));
 }
 
-int
-nng_stream_listener_set(
-    nng_stream_listener *l, const char *n, const void *v, size_t sz)
-{
-	return (nni_stream_listener_set(l, n, v, sz, NNI_TYPE_OPAQUE));
-}
-
-int
+nng_err
 nng_stream_listener_set_int(nng_stream_listener *l, const char *n, int v)
 {
 	return (nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_INT32));
 }
 
-int
+nng_err
 nng_stream_listener_set_bool(nng_stream_listener *l, const char *n, bool v)
 {
 	return (nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_BOOL));
 }
 
-int
+nng_err
 nng_stream_listener_set_size(nng_stream_listener *l, const char *n, size_t v)
 {
 	return (nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_SIZE));
 }
 
-int
-nng_stream_listener_set_uint64(
-    nng_stream_listener *l, const char *n, uint64_t v)
-{
-	return (nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_UINT64));
-}
-
-int
+nng_err
 nng_stream_listener_set_ms(
     nng_stream_listener *l, const char *n, nng_duration v)
 {
@@ -614,14 +580,7 @@ nng_stream_listener_set_ms(
 	    nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_DURATION));
 }
 
-int
-nng_stream_listener_set_ptr(nng_stream_listener *l, const char *n, void *v)
-{
-	return (
-	    nni_stream_listener_set(l, n, &v, sizeof(v), NNI_TYPE_POINTER));
-}
-
-int
+nng_err
 nng_stream_listener_set_string(
     nng_stream_listener *l, const char *n, const char *v)
 {
@@ -629,10 +588,8 @@ nng_stream_listener_set_string(
 	    l, n, v, v == NULL ? 0 : strlen(v) + 1, NNI_TYPE_STRING));
 }
 
-int
-nng_stream_listener_set_addr(
-    nng_stream_listener *l, const char *n, const nng_sockaddr *v)
+nng_err
+nng_stream_listener_set_tls(nng_stream_listener *l, nng_tls_config *cfg)
 {
-	return (
-	    nni_stream_listener_set(l, n, v, sizeof(*v), NNI_TYPE_SOCKADDR));
+	return (nni_stream_listener_set_tls(l, cfg));
 }

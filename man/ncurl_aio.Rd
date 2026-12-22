@@ -88,6 +88,19 @@ configuration to validate server certificates. See \code{\link[=tls_config]{tls_
 details.
 }
 
+\section{HTTP Limits}{
+
+
+A hostname longer than 253 bytes results in error 15 ('Address invalid').
+Values longer than the following are truncated without error: 31 bytes for
+\code{method}, and for headers, 127 bytes for 'Content-Type', 23 bytes for
+'Content-Length' and 259 bytes for a request 'Host'.
+
+Response headers which are repeated are combined in order as a single value,
+separated by \code{", "}. The exceptions are 'Content-Type' and 'Content-Length',
+which take the last value received.
+}
+
 \examples{
 nc <- ncurl_aio(
   "https://postman-echo.com/get",

@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2019 Devolutions <info@devolutions.net>
 //
@@ -9,7 +9,7 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "../../core/nng_impl.h"
 
 #include "win_ipc.h"
 
@@ -20,15 +20,23 @@ typedef struct {
 	char               *path;
 	bool                started;
 	bool                closed;
+	bool                accepting;
 	HANDLE              f;
 	SECURITY_ATTRIBUTES sec_attr;
 	nni_list            aios;
 	nni_mtx             mtx;
-	nni_cv              cv;
+	nni_reap_node       reap;
 	nni_win_io          io;
 	nni_sockaddr        sa;
 	int                 rv;
 } ipc_listener;
+
+static void ipc_listener_free(void *);
+
+static nni_reap_list ipc_listener_reap_list = {
+	.rl_offset = offsetof(ipc_listener, reap),
+	.rl_func   = (nni_cb) ipc_listener_free,
+};
 
 static void
 ipc_accept_done(ipc_listener *l, int rv)
@@ -39,7 +47,6 @@ ipc_accept_done(ipc_listener *l, int rv)
 
 	aio = nni_list_first(&l->aios);
 	nni_list_remove(&l->aios, aio);
-	nni_cv_wake(&l->cv);
 
 	if (l->closed) {
 		rv = NNG_ECLOSED;
@@ -80,6 +87,7 @@ ipc_accept_start(ipc_listener *l)
 {
 	nni_aio *aio;
 
+	NNI_ASSERT(!l->accepting);
 	while ((aio = nni_list_first(&l->aios)) != NULL) {
 		int rv;
 
@@ -90,14 +98,13 @@ ipc_accept_start(ipc_listener *l)
 		} else if (ConnectNamedPipe(l->f, &l->io.olpd)) {
 			rv = 0;
 		} else if ((rv = GetLastError()) == ERROR_IO_PENDING) {
+			l->accepting = true;
 			return;
 		} else if (rv == ERROR_PIPE_CONNECTED) {
 			rv = 0;
 		}
 		ipc_accept_done(l, rv);
 	}
-
-	nni_cv_wake(&l->cv);
 }
 
 static void
@@ -108,8 +115,12 @@ ipc_accept_cb(nni_win_io *io, int rv, size_t cnt)
 	NNI_ARG_UNUSED(cnt);
 
 	nni_mtx_lock(&l->mtx);
-	if (nni_list_empty(&l->aios)) {
-		DisconnectNamedPipe(l->f);
+	l->accepting = false;
+	if (l->closed) {
+		nni_mtx_unlock(&l->mtx);
+		return;
+	}
+	if (nni_list_empty(&l->aios) && l->rv == 0) {
 		nni_mtx_unlock(&l->mtx);
 		return;
 	}
@@ -122,16 +133,11 @@ ipc_accept_cb(nni_win_io *io, int rv, size_t cnt)
 	nni_mtx_unlock(&l->mtx);
 }
 
-static int
-ipc_listener_set_sec_desc(void *arg, const void *buf, size_t sz, nni_type t)
+static nng_err
+ipc_listener_set_sec_desc(void *arg, void *desc)
 {
 	ipc_listener *l = arg;
-	void         *desc;
-	int           rv;
 
-	if ((rv = nni_copyin_ptr(&desc, buf, sz, t)) != 0) {
-		return (rv);
-	}
 	if (!IsValidSecurityDescriptor((SECURITY_DESCRIPTOR *) desc)) {
 		return (NNG_EINVAL);
 	}
@@ -142,31 +148,16 @@ ipc_listener_set_sec_desc(void *arg, const void *buf, size_t sz, nni_type t)
 	}
 	l->sec_attr.lpSecurityDescriptor = desc;
 	nni_mtx_unlock(&l->mtx);
-	return (0);
-}
-
-static int
-ipc_listener_get_addr(void *arg, void *buf, size_t *szp, nni_type t)
-{
-	ipc_listener *l = arg;
-	return ((nni_copyout_sockaddr(&l->sa, buf, szp, t)));
+	return (NNG_OK);
 }
 
 static const nni_option ipc_listener_options[] = {
-	{
-	    .o_name = NNG_OPT_IPC_SECURITY_DESCRIPTOR,
-	    .o_set  = ipc_listener_set_sec_desc,
-	},
-	{
-	    .o_name = NNG_OPT_LOCADDR,
-	    .o_get  = ipc_listener_get_addr,
-	},
 	{
 	    .o_name = NULL,
 	},
 };
 
-static int
+static nng_err
 ipc_listener_set(
     void *arg, const char *name, const void *buf, size_t sz, nni_type t)
 {
@@ -174,7 +165,7 @@ ipc_listener_set(
 	return (nni_setopt(ipc_listener_options, name, l, buf, sz, t));
 }
 
-static int
+static nng_err
 ipc_listener_get(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
@@ -182,11 +173,11 @@ ipc_listener_get(
 	return (nni_getopt(ipc_listener_options, name, l, buf, szp, t));
 }
 
-static int
+static nng_err
 ipc_listener_listen(void *arg)
 {
 	ipc_listener *l = arg;
-	int           rv;
+	nng_err       rv;
 	HANDLE        f;
 	char         *path;
 
@@ -200,7 +191,7 @@ ipc_listener_listen(void *arg)
 		return (NNG_ECLOSED);
 	}
 	rv = nni_asprintf(&path, IPC_PIPE_PREFIX "%s", l->sa.s_ipc.sa_path);
-	if (rv != 0) {
+	if (rv != NNG_OK) {
 		nni_mtx_unlock(&l->mtx);
 		return (rv);
 	}
@@ -221,7 +212,7 @@ ipc_listener_listen(void *arg)
 		nni_strfree(path);
 		return (rv);
 	}
-	if ((rv = nni_win_io_register(f)) != 0) {
+	if ((rv = nni_win_io_register(f)) != NNG_OK) {
 		CloseHandle(f);
 		nni_mtx_unlock(&l->mtx);
 		nni_strfree(path);
@@ -232,21 +223,17 @@ ipc_listener_listen(void *arg)
 	l->path    = path;
 	l->started = true;
 	nni_mtx_unlock(&l->mtx);
-	return (0);
+	return (NNG_OK);
 }
 
 static void
-ipc_accept_cancel(nni_aio *aio, void *arg, int rv)
+ipc_accept_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	ipc_listener *l = arg;
 
 	nni_mtx_lock(&l->mtx);
-	if (aio == nni_list_first(&l->aios)) {
-		l->rv = rv;
-		CancelIoEx(l->f, &l->io.olpd);
-	} else if (nni_aio_list_active(aio)) {
-		nni_list_remove(&l->aios, aio);
-		nni_cv_wake(&l->cv);
+	if (nni_aio_list_active(aio)) {
+		nni_aio_list_remove(aio);
 		nni_aio_finish_error(aio, rv);
 	}
 	nni_mtx_unlock(&l->mtx);
@@ -256,23 +243,21 @@ static void
 ipc_listener_accept(void *arg, nni_aio *aio)
 {
 	ipc_listener *l = arg;
-	int           rv;
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+
+	nni_aio_reset(aio);
 	nni_mtx_lock(&l->mtx);
 	if (!l->started) {
 		nni_mtx_unlock(&l->mtx);
 		nni_aio_finish_error(aio, NNG_ESTATE);
 		return;
 	}
-	if ((rv = nni_aio_schedule(aio, ipc_accept_cancel, l)) != 0) {
-		nni_aio_finish_error(aio, rv);
-	} else {
-		nni_list_append(&l->aios, aio);
-		if (nni_list_first(&l->aios) == aio) {
-			ipc_accept_start(l);
-		}
+	if (!nni_aio_start(aio, ipc_accept_cancel, l)) {
+		nni_mtx_unlock(&l->mtx);
+		return;
+	}
+	nni_list_append(&l->aios, aio);
+	if (nni_list_first(&l->aios) == aio) {
+		ipc_accept_start(l);
 	}
 	nni_mtx_unlock(&l->mtx);
 }
@@ -281,39 +266,71 @@ static void
 ipc_listener_close(void *arg)
 {
 	ipc_listener *l = arg;
+	nni_aio      *aio;
+
 	nni_mtx_lock(&l->mtx);
-	if (!l->closed) {
-		l->closed = true;
-		if (!nni_list_empty(&l->aios)) {
-			CancelIoEx(l->f, &l->io.olpd);
-		}
-		DisconnectNamedPipe(l->f);
-		CloseHandle(l->f);
+	if (l->closed) {
+		nni_mtx_unlock(&l->mtx);
+		return;
+	}
+	l->closed = true;
+	while ((aio = nni_list_first(&l->aios)) != NULL) {
+		nni_aio_list_remove(aio);
+		nni_aio_finish_error(aio, NNG_ECLOSED);
 	}
 	nni_mtx_unlock(&l->mtx);
+}
+
+static void
+ipc_listener_stop(void *arg)
+{
+	ipc_listener *l = arg;
+	HANDLE        f;
+	bool          accepting;
+
+	ipc_listener_close(l);
+
+	nni_mtx_lock(&l->mtx);
+	f         = l->f;
+	accepting = l->accepting;
+	l->f      = INVALID_HANDLE_VALUE;
+	nni_mtx_unlock(&l->mtx);
+
+	if (f != INVALID_HANDLE_VALUE) {
+		if (accepting) {
+			(void) CancelIoEx(f, &l->io.olpd);
+		}
+		(void) DisconnectNamedPipe(f);
+		(void) CloseHandle(f);
+	}
 }
 
 static void
 ipc_listener_free(void *arg)
 {
 	ipc_listener *l = arg;
+
+	ipc_listener_stop(l);
 	nni_mtx_lock(&l->mtx);
-	while (!nni_list_empty(&l->aios)) {
-		nni_cv_wait(&l->cv);
+	if (l->accepting) {
+		nni_mtx_unlock(&l->mtx);
+		nni_reap(&ipc_listener_reap_list, l);
+		return;
 	}
 	nni_mtx_unlock(&l->mtx);
+
 	nni_strfree(l->path);
-	nni_cv_fini(&l->cv);
 	nni_mtx_fini(&l->mtx);
 	NNI_FREE_STRUCT(l);
 }
 
-int
+nng_err
 nni_ipc_listener_alloc(nng_stream_listener **lp, const nng_url *url)
 {
 	ipc_listener *l;
 
-	if ((strcmp(url->u_scheme, "ipc") != 0) || (url->u_path == NULL) ||
+	if (((strcmp(url->u_scheme, "winpipe") != 0) &&
+	        (strcmp(url->u_scheme, "ipc") != 0)) || (url->u_path == NULL) ||
 	    (strlen(url->u_path) == 0) ||
 	    (strlen(url->u_path) >= NNG_MAXADDRLEN)) {
 		return (NNG_EADDRINVAL);
@@ -324,20 +341,22 @@ nni_ipc_listener_alloc(nng_stream_listener **lp, const nng_url *url)
 	nni_win_io_init(&l->io, ipc_accept_cb, l);
 	l->started                       = false;
 	l->closed                        = false;
+	l->f                             = INVALID_HANDLE_VALUE;
 	l->sec_attr.nLength              = sizeof(l->sec_attr);
 	l->sec_attr.lpSecurityDescriptor = NULL;
 	l->sec_attr.bInheritHandle       = FALSE;
 	l->sa.s_ipc.sa_family            = NNG_AF_IPC;
 	l->sl.sl_free                    = ipc_listener_free;
+	l->sl.sl_stop                    = ipc_listener_stop;
 	l->sl.sl_close                   = ipc_listener_close;
 	l->sl.sl_listen                  = ipc_listener_listen;
 	l->sl.sl_accept                  = ipc_listener_accept;
 	l->sl.sl_get                     = ipc_listener_get;
 	l->sl.sl_set                     = ipc_listener_set;
+	l->sl.sl_set_security_descriptor = ipc_listener_set_sec_desc;
 	snprintf(l->sa.s_ipc.sa_path, NNG_MAXADDRLEN, "%s", url->u_path);
 	nni_aio_list_init(&l->aios);
 	nni_mtx_init(&l->mtx);
-	nni_cv_init(&l->cv, &l->mtx);
 	*lp = (void *) l;
 	return (0);
 }

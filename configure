@@ -2,7 +2,7 @@
 
 # nanonext configure (POSIX / macOS / Emscripten).
 #
-# Uses a system 'libnng' >= 1.12.3 and 'libmbedtls' 3.x when present; otherwise
+# Uses a system 'libnng' >= 2.2.0 and 'libmbedtls' 3.6.x when present; otherwise
 # compiles the bundled sources directly into nanonext.so via the explicit
 # per-object rules in src/Makevars.in -- no cmake, no static archives, no
 # install step. The only genuinely platform-specific work is replicating NNG's
@@ -141,6 +141,24 @@ nng_check_lib() {
   fi
 }
 
+# check_c_source_compiles for NNG_HAVE_GNU_STRERROR_R: GNU strerror_r() returns
+# char *, which conflicts with the POSIX int-returning declaration.
+nng_check_gnu_strerror_r() {
+  cat > "$CONFTEST_C" <<'EOF'
+#include <string.h>
+extern char *strerror_r(int, char *, size_t);
+int main(void) {
+    char buf[256];
+    return strerror_r(0, buf, sizeof(buf)) == NULL;
+}
+EOF
+  if ${CC} ${PROBE_CFLAGS} "$CONFTEST_C" -o "$CONFTEST_X" > /dev/null 2>&1; then
+    add_def NNG_HAVE_GNU_STRERROR_R; NNG_HAVE_GNU_STRERROR_R=yes
+  else
+    NNG_HAVE_GNU_STRERROR_R=no
+  fi
+}
+
 # check_struct_has_member: compile + link, reference struct member.
 nng_check_struct_member() {
   {
@@ -205,15 +223,24 @@ else
   MBEDTLS_SYS_CFLAGS="$LIB_CFLAGS"
   MBEDTLS_SYS_LIBS="$LIB_LIBS"
 
-  # Require Mbed TLS 3.x: 4.x removed the legacy crypto headers (rsa.h etc.)
-  # and APIs that src/tls.c and the bundled NNG TLS engine rely on.
-  echo "#include <mbedtls/version.h>
-int main() {
-#if MBEDTLS_VERSION_MAJOR != 3
-    *(void *) 0 = 0;
+  # Require Mbed TLS 3.6.x with the SSL cookie module, which NNG's Mbed TLS
+  # engine always initialises. 4.x removed the legacy crypto headers (rsa.h
+  # etc.) and APIs that src/tls.c relies on.
+  echo "#include <mbedtls/build_info.h>
+#include <mbedtls/ssl_cookie.h>
+#if MBEDTLS_VERSION_MAJOR != 3 || MBEDTLS_VERSION_MINOR != 6
+#error Mbed TLS 3.6 required
 #endif
-}" | ${CC} ${MBEDTLS_SYS_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
-  if [ $? -ne 0 ]; then
+int main(void) {
+    mbedtls_ssl_cookie_ctx ctx;
+    mbedtls_ssl_cookie_init(&ctx);
+    (void) mbedtls_ssl_cookie_setup;
+    mbedtls_ssl_cookie_free(&ctx);
+    return 0;
+}" | ${CC} ${MBEDTLS_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${MBEDTLS_SYS_LIBS} -o nano-mbedtls-probe > /dev/null 2>&1
+  mbedtls_ok=$?
+  rm -rf nano-mbedtls-probe nano-mbedtls-probe.dSYM
+  if [ $mbedtls_ok -ne 0 ]; then
     compile_mbedtls=1
   else
     echo "Found 'libmbedtls' $MBEDTLS_SYS_CFLAGS"
@@ -226,7 +253,7 @@ int main() {
 
   echo "#include <nng/nng.h>
 int main() {
-#if NNG_MAJOR_VERSION < 1 || NNG_MAJOR_VERSION == 1 && (NNG_MINOR_VERSION < 12 || NNG_MINOR_VERSION == 12 && NNG_PATCH_VERSION < 3)
+#if NNG_MAJOR_VERSION < 2 || NNG_MAJOR_VERSION == 2 && NNG_MINOR_VERSION < 2
     *(void *) 0 = 0;
 #endif
 }" | ${CC} ${NNG_SYS_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
@@ -235,24 +262,35 @@ int main() {
   else
     # A system libnng can pass the version and link checks yet have no TLS at
     # runtime: nng_tls_config_alloc() always exists, as an ENOTSUP stub if need
-    # be. Probe by running it -- any failure selects the bundled build.
+    # be. Also probe a non-blocking send on a bus socket, whose behaviour we
+    # rely on. Any failure selects the bundled build.
     if echo "#include <nng/nng.h>
-#include <nng/supplemental/tls/tls.h>
 int main(void) {
     nng_tls_config *cfg;
-    if (nng_tls_config_alloc(&cfg, NNG_TLS_MODE_CLIENT) != 0)
+    nng_socket sock;
+    int rv;
+    if (nng_init(NULL) != 0)
         return 1;
-    nng_tls_config_free(cfg);
-    return 0;
-}" | ${CC} ${NNG_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${NNG_SYS_LIBS} -o nano-tls-probe > /dev/null 2>&1 && \
+    rv = nng_tls_config_alloc(&cfg, NNG_TLS_MODE_CLIENT);
+    if (rv == 0) {
+        nng_tls_config_free(cfg);
+        rv = nng_bus0_open(&sock);
+    }
+    if (rv == 0) {
+        rv = nng_send(sock, &rv, sizeof(rv), NNG_FLAG_NONBLOCK);
+        nng_socket_close(sock);
+    }
+    nng_fini();
+    return rv != 0;
+}" | ${CC} ${NNG_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${NNG_SYS_LIBS} -o nano-nng-probe > /dev/null 2>&1 && \
        LD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$LD_LIBRARY_PATH" DYLD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$DYLD_LIBRARY_PATH" \
-       ./nano-tls-probe > /dev/null 2>&1; then
+       ./nano-nng-probe > /dev/null 2>&1; then
       echo "Found 'libnng' $NNG_SYS_CFLAGS"
     else
       compile_nng=1
-      echo "System 'libnng' has no working TLS ... building from source"
+      echo "System 'libnng' lacks working TLS or non-blocking sends ... building from source"
     fi
-    rm -rf nano-tls-probe nano-tls-probe.dSYM
+    rm -rf nano-nng-probe nano-nng-probe.dSYM
   fi
 fi
 
@@ -277,21 +315,25 @@ if [ "$compile_nng" -eq 1 ]; then
   # mask a toolchain problem as an unsupported platform).
   echo 'int main(void){return 0;}' > nano-cc.c
   if ${CC} ${CFLAGS} -c nano-cc.c -o nano-cc.o > /dev/null 2>&1; then
-    cat > nano-essential.c <<'EOF'
+    # NNG needs one of poll() or select() for its fallback pollers.
+    essential_probe() {
+      cat > nano-essential.c <<EOF
 #include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <poll.h>
+#include <$1>
 int main(void) {
   (void) &pthread_create;
   (void) &pthread_join;
   (void) &socket;
-  (void) &poll;
+  (void) &$2;
   (void) AF_INET;
   return 0;
 }
 EOF
-    if ! ${CC} ${CFLAGS} -c nano-essential.c -o nano-essential.o > /dev/null 2>&1; then
+      ${CC} ${CFLAGS} -c nano-essential.c -o nano-essential.o > /dev/null 2>&1
+    }
+    if ! essential_probe poll.h poll && ! essential_probe sys/select.h select; then
       echo "Platform lacks the POSIX threading/socket layer required by NNG."
       NANONEXT_STUB=1
     fi
@@ -339,7 +381,7 @@ if [ $compile_nng -eq 1 ]; then
 
   # Fixed NNG option set (all protocols / transports on, TLS = mbed, stats on).
   # Identical common set to tools/generate_makevars.sh (Windows path).
-  NNG_COMMON_DEFS="-DNNG_STATIC_LIB -DNNG_SUPP_TLS -DNNG_SUPP_HTTP -DNNG_ENABLE_STATS -DNNG_TLS_ENGINE_INIT=nng_tls_engine_init_mbed -DNNG_TLS_ENGINE_FINI=nng_tls_engine_fini_mbed -DNNG_TRANSPORT_INPROC -DNNG_TRANSPORT_IPC -DNNG_TRANSPORT_TCP -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WS -DNNG_TRANSPORT_WSS -DNNG_TRANSPORT_FDC"
+  NNG_COMMON_DEFS="-DNNG_STATIC_LIB -DNNG_ENABLE_STATS -DNNG_ENABLE_IPV6 -DNNG_RESOLV_CONCURRENCY=4 -DNNG_SUPP_HTTP -DNNG_SUPP_TLS -DNNG_SUPP_TLS_PSK -DNNG_TLS_ENGINE_MBEDTLS -DNNG_TRANSPORT_INPROC -DNNG_TRANSPORT_IPC -DNNG_TRANSPORT_TCP -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WS -DNNG_TRANSPORT_WSS -DNNG_TRANSPORT_FDC"
 
   # Feature-test macros: needed by glibc / SunOS, harmless elsewhere. Declared
   # unconditionally by NNG's POSIX layer; also used while probing so detection
@@ -356,12 +398,18 @@ if [ $compile_nng -eq 1 ]; then
     NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_EMSCRIPTEN -DNNG_USE_GETTIMEOFDAY"
   else
     case `uname -s` in
-      Linux)   NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_LINUX -DNNG_USE_EVENTFD -DNNG_HAVE_ABSTRACT_SOCKETS" ;;
+      Linux)
+        NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_LINUX -DNNG_USE_EVENTFD -DNNG_HAVE_ABSTRACT_SOCKETS"
+        case `uname -r` in
+          *Microsoft*) NNG_PLATFORM_DEFS="$NNG_PLATFORM_DEFS -DNNG_PLATFORM_WSL" ;;
+        esac
+        ;;
       Darwin)  NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_DARWIN" ;;
       FreeBSD) NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_FREEBSD" ;;
       NetBSD)  NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_NETBSD" ;;
       OpenBSD) NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_OPENBSD" ;;
       SunOS)   NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_SUNOS" ;;
+      QNX)     NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -D__EXT_BSD -D_QNX_SOURCE -DNNG_PLATFORM_QNX" ;;
       *)       NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX" ;;
     esac
   fi
@@ -381,16 +429,23 @@ if [ $compile_nng -eq 1 ]; then
   echo "Probing platform features for bundled NNG ..."
 
   # core/CMakeLists.txt
-  nng_check_sym strlcpy    string.h NNG_HAVE_STRLCPY
-  nng_check_sym strnlen    string.h NNG_HAVE_STRNLEN
-  nng_check_sym strcasecmp string.h NNG_HAVE_STRCASECMP
+  nng_check_sym strlcpy     string.h NNG_HAVE_STRLCPY
+  nng_check_sym strnlen     string.h NNG_HAVE_STRNLEN
+  nng_check_sym strcasecmp  string.h NNG_HAVE_STRCASECMP
   nng_check_sym strncasecmp string.h NNG_HAVE_STRNCASECMP
+  nng_check_sym localtime_r time.h   NNG_HAVE_LOCALTIME_R
+  nng_check_sym syslog      syslog.h NNG_HAVE_SYSLOG
 
   # platform/posix/CMakeLists.txt
+  nng_check_gnu_strerror_r
+
   nng_check_func lockf          NNG_HAVE_LOCKF
   nng_check_func flock          NNG_HAVE_FLOCK
+  nng_check_func getentropy     NNG_HAVE_GETENTROPY
   nng_check_func getrandom      NNG_HAVE_GETRANDOM
   nng_check_func arc4random_buf NNG_HAVE_ARC4RANDOM
+  nng_check_func recvmsg        NNG_HAVE_RECVMSG
+  nng_check_func sendmsg        NNG_HAVE_SENDMSG
 
   nng_check_func clock_gettime  NNG_HAVE_CLOCK_GETTIME_LIBC
   if [ "$NNG_HAVE_CLOCK_GETTIME_LIBC" = yes ]; then
@@ -402,6 +457,9 @@ if [ $compile_nng -eq 1 ]; then
   nng_check_lib pthread pthread_atfork      NNG_HAVE_PTHREAD_ATFORK_PTHREAD
   nng_check_lib pthread pthread_set_name_np NNG_HAVE_PTHREAD_SET_NAME_NP
   nng_check_lib pthread pthread_setname_np  NNG_HAVE_PTHREAD_SETNAME_NP
+  if [ "`uname -s`" = SunOS ]; then
+    add_def NNG_HAVE_SOCKETPAIR; NNG_HAVE_SOCKETPAIR=yes
+  fi
   nng_check_lib nsl     gethostbyname       NNG_HAVE_LIBNSL
   nng_check_lib socket  socket              NNG_HAVE_LIBSOCKET
   nng_check_lib atomic  __atomic_load_1     NNG_HAVE_LIBATOMIC
@@ -411,9 +469,10 @@ if [ $compile_nng -eq 1 ]; then
   nng_check_struct_member msghdr msg_control sys/socket.h NNG_HAVE_MSG_CONTROL
   nng_check_sym eventfd               sys/eventfd.h NNG_HAVE_EVENTFD
   nng_check_sym kqueue                sys/event.h   NNG_HAVE_KQUEUE
-  nng_check_sym port_create           port.h        NNG_HAVE_PORT_CREATE
   nng_check_sym epoll_create          sys/epoll.h   NNG_HAVE_EPOLL
   nng_check_sym epoll_create1         sys/epoll.h   NNG_HAVE_EPOLL_CREATE1
+  nng_check_sym poll                  poll.h        NNG_HAVE_POLL
+  nng_check_sym select                sys/select.h  NNG_HAVE_SELECT
   nng_check_sym getpeereid            unistd.h      NNG_HAVE_GETPEEREID
   nng_check_sym SO_PEERCRED           sys/socket.h  NNG_HAVE_SOPEERCRED
   nng_check_struct_member sockpeercred uid sys/socket.h NNG_HAVE_SOCKPEERCRED
@@ -421,27 +480,39 @@ if [ $compile_nng -eq 1 ]; then
   nng_check_sym LOCAL_PEERPID         sys/un.h      NNG_HAVE_LOCALPEERPID
   nng_check_sym getpeerucred          ucred.h       NNG_HAVE_GETPEERUCRED
   nng_check_sym atomic_flag_test_and_set stdatomic.h NNG_HAVE_STDATOMIC
-  nng_check_sym socketpair            sys/socket.h  NNG_HAVE_SOCKETPAIR
+  if [ "$NNG_HAVE_SOCKETPAIR" != yes ]; then
+    nng_check_sym socketpair          sys/socket.h  NNG_HAVE_SOCKETPAIR
+  fi
+  nng_check_sym AF_INET6              netinet/in.h  NNG_HAVE_INET6
+  nng_check_sym AF_INET6              netinet6/in6.h NNG_HAVE_INET6_BSD
+  nng_check_sym timespec_get          time.h        NNG_HAVE_TIMESPEC_GET
+  nng_check_sym getentropy            sys/random.h  NNG_HAVE_SYS_RANDOM
 
   rm -rf "$PROBE_DIR"
 
-  # Select exactly one poller source (avoids duplicate symbols from the
-  # unguarded poll fallback). Verbatim from NNG's CMake selection.
-  if [ "$NNG_HAVE_PORT_CREATE" = yes ]; then
-    POLLER_OBJ='$(NNG)/platform/posix/posix_pollq_port.o'
-  elif [ "$NNG_HAVE_KQUEUE" = yes ]; then
-    POLLER_OBJ='$(NNG)/platform/posix/posix_pollq_kqueue.o'
+  # Select exactly one poller in upstream's automatic order: the define picks
+  # the backend in posix_pollq.h and the object provides it. Upstream never
+  # probes port_create, so the event-ports poller is never auto-selected.
+  if [ "$NNG_HAVE_KQUEUE" = yes ]; then
+    POLLER=kqueue
   elif [ "$NNG_HAVE_EPOLL" = yes ] && [ "$NNG_HAVE_EVENTFD" = yes ]; then
-    POLLER_OBJ='$(NNG)/platform/posix/posix_pollq_epoll.o'
+    POLLER=epoll
+  elif [ "$NNG_HAVE_POLL" = yes ]; then
+    POLLER=poll
   else
-    POLLER_OBJ='$(NNG)/platform/posix/posix_pollq_poll.o'
+    POLLER=select
   fi
+  add_def NNG_POLLQ_`echo $POLLER | tr '[:lower:]' '[:upper:]'`
+  POLLER_OBJ='$(NNG)/platform/posix/posix_pollq_'$POLLER'.o'
 
-  # Select exactly one random source.
+  # Select exactly one random source in upstream order. Emscripten always uses
+  # /dev/urandom: getrandom is unresolved on wasm.
   if [ "$IS_EMSCRIPTEN" = yes ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_urandom.o'
   elif [ "$NNG_HAVE_ARC4RANDOM" = yes ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_arc4random.o'
+  elif [ "$NNG_HAVE_GETENTROPY" = yes ]; then
+    RAND_OBJ='$(NNG)/platform/posix/posix_rand_getentropy.o'
   elif [ "$NNG_HAVE_GETRANDOM" = yes ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_getrandom.o'
   else

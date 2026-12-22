@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -57,10 +57,29 @@ nni_plat_make_parent_dirs(const char *path)
 	return (0);
 }
 
+static int
+nni_plat_file_put_close_fd(int fd)
+{
+	int rv = nni_plat_errno(errno);
+
+	(void) close(fd);
+	return (rv);
+}
+
+static int
+nni_plat_file_put_close_file(FILE *f)
+{
+	int rv = nni_plat_errno(errno);
+
+	(void) fclose(f);
+	return (rv);
+}
+
 int
 nni_plat_file_put(const char *name, const void *data, size_t len)
 {
 	FILE *f;
+	int   fd;
 	int   rv = 0;
 
 	if (strchr(name, '/') != NULL) {
@@ -69,8 +88,17 @@ nni_plat_file_put(const char *name, const void *data, size_t len)
 		}
 	}
 
-	if ((f = fopen(name, "wb")) == NULL) {
+	if ((fd = open(name, O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR)) < 0) {
 		return (nni_plat_errno(errno));
+	}
+	if (fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+		return (nni_plat_file_put_close_fd(fd));
+	}
+	if ((f = fdopen(fd, "wb")) == NULL) {
+		return (nni_plat_file_put_close_fd(fd));
+	}
+	if (ftruncate(fd, 0) != 0) {
+		return (nni_plat_file_put_close_file(f));
 	}
 	if (fwrite(data, 1, len, f) != len) {
 		rv = nni_plat_errno(errno);
@@ -83,11 +111,11 @@ nni_plat_file_put(const char *name, const void *data, size_t len)
 int
 nni_plat_file_get(const char *name, void **datap, size_t *lenp)
 {
-	FILE *      f;
+	FILE       *f;
 	struct stat st;
 	int         rv = 0;
 	size_t      len;
-	void *      data;
+	void       *data;
 
 	if ((f = fopen(name, "rb")) == NULL) {
 		return (nni_plat_errno(errno));
@@ -170,7 +198,7 @@ nni_plat_file_walk_inner(const char *name, nni_plat_file_walker walkfn,
 		int            rv;
 		struct dirent *ent;
 		struct stat    sbuf;
-		char *         path;
+		char          *path;
 		int            walkrv;
 
 		if ((ent = readdir(dir)) == NULL) {
@@ -248,41 +276,6 @@ nni_plat_file_basename(const char *path)
 		return (end + 1);
 	}
 	return (path);
-}
-
-int
-nni_plat_file_lock(const char *path, nni_plat_flock *lk)
-{
-	int fd;
-	int rv;
-	if ((fd = open(path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)) < 0) {
-		return (nni_plat_errno(errno));
-	}
-#ifdef NNG_HAVE_LOCKF
-	rv = lockf(fd, F_TLOCK, 0);
-#elif defined NNG_HAVE_FLOCK
-	rv = flock(fd, LOCK_EX | LOCK_NB);
-#else
-	rv = 0;
-#endif
-	if (rv < 0) {
-		int rv = errno;
-		close(fd);
-		if (rv == EAGAIN) {
-			return (NNG_EBUSY);
-		}
-		return (nni_plat_errno(rv));
-	}
-	lk->fd = fd;
-	return (0);
-}
-
-void
-nni_plat_file_unlock(nni_plat_flock *lk)
-{
-	int fd = lk->fd;
-	lk->fd = -1;
-	(void) close(fd);
 }
 
 char *

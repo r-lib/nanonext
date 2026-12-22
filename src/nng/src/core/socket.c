@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,11 +8,11 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
-#include "core/pipe.h"
+#include "defs.h"
 #include "list.h"
-#include "nng/nng.h"
-#include "nng/supplemental/tls/tls.h"
+#include "nng_impl.h"
+#include "options.h"
+#include "pipe.h"
 #include "sockimpl.h"
 
 #include <stdio.h>
@@ -31,18 +31,33 @@ struct nni_ctx {
 	nng_duration      c_rcvtimeo;
 };
 
-typedef struct nni_sockopt {
-	nni_list_node node;
-	char         *name;
-	nni_type      typ;
-	size_t        sz;
-	void         *data;
-} nni_sockopt;
-
 typedef struct nni_sock_pipe_cb {
 	nng_pipe_cb cb_fn;
 	void       *cb_arg;
 } nni_sock_pipe_cb;
+
+typedef struct {
+	const char *eo_name;
+	nni_type    eo_type;
+} nni_ep_option;
+
+static const nni_ep_option ep_options[] = {
+	{
+	    .eo_name = NNG_OPT_RECONNMINT,
+	    .eo_type = NNI_TYPE_DURATION,
+	},
+	{
+	    .eo_name = NNG_OPT_RECONNMAXT,
+	    .eo_type = NNI_TYPE_DURATION,
+	},
+	{
+	    .eo_name = NNG_OPT_RECVMAXSZ,
+	    .eo_type = NNI_TYPE_SIZE,
+	},
+	{
+	    .eo_name = NULL,
+	},
+};
 
 struct nni_socket {
 	nni_list_node s_node;
@@ -71,8 +86,6 @@ struct nni_socket {
 	nni_duration s_reconn;
 	nni_duration s_reconnmax;
 	size_t       s_rcvmaxsz;
-	nni_list     s_options;
-	char         s_name[64];
 
 	nni_list s_listeners;
 	nni_list s_dialers;
@@ -81,14 +94,15 @@ struct nni_socket {
 
 	bool s_closing;
 	bool s_closed;
+	bool s_device;
 
 	nni_mtx          s_pipe_cbs_mtx;
 	nni_sock_pipe_cb s_pipe_cbs[NNG_PIPE_EV_NUM];
+	bool             s_want_evs;
 
 #ifdef NNG_ENABLE_STATS
 	nni_stat_item st_root;
 	nni_stat_item st_id;
-	nni_stat_item st_name;
 	nni_stat_item st_protocol;
 	nni_stat_item st_dialers;
 	nni_stat_item st_listeners;
@@ -103,27 +117,27 @@ struct nni_socket {
 
 static nni_list sock_list  = NNI_LIST_INITIALIZER(sock_list, nni_sock, s_node);
 static nni_mtx  sock_lk    = NNI_MTX_INITIALIZER;
-static nni_id_map sock_ids = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, 0);
-static nni_id_map ctx_ids  = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, 0);
+static nni_id_map sock_ids = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, false);
+static nni_id_map ctx_ids  = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, false);
 
 static void nni_ctx_destroy(nni_ctx *);
 
 #define SOCK(s) ((nni_sock *) (s))
 
 static int
-sock_get_fd(void *s, unsigned flag, int *fdp)
+sock_get_fd(nni_sock *s, unsigned flag, int *fdp)
 {
 	int           rv;
 	nni_pollable *p;
 
-	if ((flag & nni_sock_flags(SOCK(s))) == 0) {
+	if ((flag & nni_sock_flags(s)) == 0) {
 		return (NNG_ENOTSUP);
 	}
 
 	if (flag == NNI_PROTO_FLAG_SND) {
-		rv = nni_msgq_get_sendable(SOCK(s)->s_uwq, &p);
+		rv = nni_msgq_get_sendable(s->s_uwq, &p);
 	} else {
-		rv = nni_msgq_get_recvable(SOCK(s)->s_urq, &p);
+		rv = nni_msgq_get_recvable(s->s_urq, &p);
 	}
 
 	if (rv == 0) {
@@ -133,74 +147,80 @@ sock_get_fd(void *s, unsigned flag, int *fdp)
 	return (rv);
 }
 
-static int
-sock_get_sendfd(void *s, void *buf, size_t *szp, nni_type t)
-{
-	int fd;
-	int rv;
-
-	if ((rv = sock_get_fd(SOCK(s), NNI_PROTO_FLAG_SND, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
-}
-
-static int
-sock_get_recvfd(void *s, void *buf, size_t *szp, nni_type t)
-{
-	int fd;
-	int rv;
-
-	if ((rv = sock_get_fd(SOCK(s), NNI_PROTO_FLAG_RCV, &fd)) != 0) {
-		return (rv);
-	}
-	return (nni_copyout_int(fd, buf, szp, t));
-}
-
-static int
-sock_get_raw(void *s, void *buf, size_t *szp, nni_type t)
-{
-	bool raw = ((nni_sock_flags(SOCK(s)) & NNI_PROTO_FLAG_RAW) != 0);
-	return (nni_copyout_bool(raw, buf, szp, t));
-}
-
-static int
+static nng_err
 sock_set_recvtimeo(void *s, const void *buf, size_t sz, nni_type t)
 {
 	return (nni_copyin_ms(&SOCK(s)->s_rcvtimeo, buf, sz, t));
 }
 
-static int
+static nng_err
 sock_get_recvtimeo(void *s, void *buf, size_t *szp, nni_type t)
 {
 	return (nni_copyout_ms(SOCK(s)->s_rcvtimeo, buf, szp, t));
 }
 
-static int
+static nng_err
 sock_set_sendtimeo(void *s, const void *buf, size_t sz, nni_type t)
 {
 	return (nni_copyin_ms(&SOCK(s)->s_sndtimeo, buf, sz, t));
 }
 
-static int
+static nng_err
 sock_get_sendtimeo(void *s, void *buf, size_t *szp, nni_type t)
 {
 	return (nni_copyout_ms(SOCK(s)->s_sndtimeo, buf, szp, t));
 }
 
-static int
+static nng_err
+sock_set_reconnmint(void *s, const void *buf, size_t sz, nni_type t)
+{
+	return (nni_copyin_ms(&SOCK(s)->s_reconn, buf, sz, t));
+}
+
+static nng_err
+sock_get_reconnmint(void *s, void *buf, size_t *szp, nni_type t)
+{
+	return (nni_copyout_ms(SOCK(s)->s_reconn, buf, szp, t));
+}
+
+static nng_err
+sock_set_reconnmaxt(void *s, const void *buf, size_t sz, nni_type t)
+{
+	return (nni_copyin_ms(&SOCK(s)->s_reconnmax, buf, sz, t));
+}
+
+static nng_err
+sock_get_reconnmaxt(void *s, void *buf, size_t *szp, nni_type t)
+{
+	return (nni_copyout_ms(SOCK(s)->s_reconnmax, buf, szp, t));
+}
+
+static nng_err
+sock_set_recvmaxsz(void *s, const void *buf, size_t sz, nni_type t)
+{
+	return (nni_copyin_size(
+	    &SOCK(s)->s_rcvmaxsz, buf, sz, 0, NNI_MAX_RECVMAXSZ, t));
+}
+
+static nng_err
+sock_get_recvmaxsz(void *s, void *buf, size_t *szp, nni_type t)
+{
+	return (nni_copyout_size(SOCK(s)->s_rcvmaxsz, buf, szp, t));
+}
+
+static nng_err
 sock_set_recvbuf(void *s, const void *buf, size_t sz, nni_type t)
 {
-	int len;
-	int rv;
+	int     len;
+	nng_err rv;
 
-	if ((rv = nni_copyin_int(&len, buf, sz, 0, 8192, t)) != 0) {
+	if ((rv = nni_copyin_int(&len, buf, sz, 0, 8192, t)) != NNG_OK) {
 		return (rv);
 	}
 	return (nni_msgq_resize(SOCK(s)->s_urq, len));
 }
 
-static int
+static nng_err
 sock_get_recvbuf(void *s, void *buf, size_t *szp, nni_type t)
 {
 	int len = nni_msgq_cap(SOCK(s)->s_urq);
@@ -208,68 +228,24 @@ sock_get_recvbuf(void *s, void *buf, size_t *szp, nni_type t)
 	return (nni_copyout_int(len, buf, szp, t));
 }
 
-static int
+static nng_err
 sock_set_sendbuf(void *s, const void *buf, size_t sz, nni_type t)
 {
-	int len;
-	int rv;
+	int     len;
+	nng_err rv;
 
-	if ((rv = nni_copyin_int(&len, buf, sz, 0, 8192, t)) != 0) {
+	if ((rv = nni_copyin_int(&len, buf, sz, 0, 8192, t)) != NNG_OK) {
 		return (rv);
 	}
 	return (nni_msgq_resize(SOCK(s)->s_uwq, len));
 }
 
-static int
+static nng_err
 sock_get_sendbuf(void *s, void *buf, size_t *szp, nni_type t)
 {
 	int len = nni_msgq_cap(SOCK(s)->s_uwq);
 
 	return (nni_copyout_int(len, buf, szp, t));
-}
-
-static int
-sock_get_sockname(void *s, void *buf, size_t *szp, nni_type t)
-{
-	return (nni_copyout_str(SOCK(s)->s_name, buf, szp, t));
-}
-
-static int
-sock_set_sockname(void *s, const void *buf, size_t sz, nni_type t)
-{
-	int rv;
-	rv = (nni_copyin_str(
-	    SOCK(s)->s_name, buf, sizeof(SOCK(s)->s_name), sz, t));
-#ifdef NNG_ENABLE_STATS
-	if (rv == 0) {
-		nni_stat_set_string(&SOCK(s)->st_name, SOCK(s)->s_name);
-	}
-#endif
-	return (rv);
-}
-
-static int
-sock_get_proto(void *s, void *buf, size_t *szp, nni_type t)
-{
-	return (nni_copyout_int(nni_sock_proto_id(SOCK(s)), buf, szp, t));
-}
-
-static int
-sock_get_peer(void *s, void *buf, size_t *szp, nni_type t)
-{
-	return (nni_copyout_int(nni_sock_peer_id(SOCK(s)), buf, szp, t));
-}
-
-static int
-sock_get_protoname(void *s, void *buf, size_t *szp, nni_type t)
-{
-	return (nni_copyout_str(nni_sock_proto_name(SOCK(s)), buf, szp, t));
-}
-
-static int
-sock_get_peername(void *s, void *buf, size_t *szp, nni_type t)
-{
-	return (nni_copyout_str(nni_sock_peer_name(SOCK(s)), buf, szp, t));
 }
 
 static const nni_option sock_options[] = {
@@ -284,14 +260,6 @@ static const nni_option sock_options[] = {
 	    .o_set  = sock_set_sendtimeo,
 	},
 	{
-	    .o_name = NNG_OPT_RECVFD,
-	    .o_get  = sock_get_recvfd,
-	},
-	{
-	    .o_name = NNG_OPT_SENDFD,
-	    .o_get  = sock_get_sendfd,
-	},
-	{
 	    .o_name = NNG_OPT_RECVBUF,
 	    .o_get  = sock_get_recvbuf,
 	    .o_set  = sock_set_recvbuf,
@@ -302,51 +270,47 @@ static const nni_option sock_options[] = {
 	    .o_set  = sock_set_sendbuf,
 	},
 	{
-	    .o_name = NNG_OPT_SOCKNAME,
-	    .o_get  = sock_get_sockname,
-	    .o_set  = sock_set_sockname,
+	    .o_name = NNG_OPT_RECONNMINT,
+	    .o_get  = sock_get_reconnmint,
+	    .o_set  = sock_set_reconnmint,
 	},
 	{
-	    .o_name = NNG_OPT_RAW,
-	    .o_get  = sock_get_raw,
+	    .o_name = NNG_OPT_RECONNMAXT,
+	    .o_get  = sock_get_reconnmaxt,
+	    .o_set  = sock_set_reconnmaxt,
 	},
 	{
-	    .o_name = NNG_OPT_PROTO,
-	    .o_get  = sock_get_proto,
-	},
-	{
-	    .o_name = NNG_OPT_PEER,
-	    .o_get  = sock_get_peer,
-	},
-	{
-	    .o_name = NNG_OPT_PROTONAME,
-	    .o_get  = sock_get_protoname,
-	},
-	{
-	    .o_name = NNG_OPT_PEERNAME,
-	    .o_get  = sock_get_peername,
+	    .o_name = NNG_OPT_RECVMAXSZ,
+	    .o_get  = sock_get_recvmaxsz,
+	    .o_set  = sock_set_recvmaxsz,
 	},
 	{
 	    .o_name = NULL,
 	},
 };
 
-static void
-nni_free_opt(nni_sockopt *opt)
-{
-	if ((strcmp(opt->name, NNG_OPT_TLS_CONFIG) == 0) &&
-	    (opt->sz == sizeof(nng_tls_config *))) {
-		nng_tls_config_free(*(nng_tls_config **) (opt->data));
-	}
-	nni_strfree(opt->name);
-	nni_free(opt->data, opt->sz);
-	NNI_FREE_STRUCT(opt);
-}
-
 uint32_t
 nni_sock_id(nni_sock *s)
 {
 	return (s->s_id);
+}
+
+int
+nni_sock_get_send_fd(nni_sock *s, int *fdp)
+{
+	if (s->s_sock_ops.sock_send_poll_fd != NULL) {
+		return (s->s_sock_ops.sock_send_poll_fd(s->s_data, fdp));
+	}
+	return (sock_get_fd(s, NNI_PROTO_FLAG_SND, fdp));
+}
+
+int
+nni_sock_get_recv_fd(nni_sock *s, int *fdp)
+{
+	if (s->s_sock_ops.sock_recv_poll_fd != NULL) {
+		return (s->s_sock_ops.sock_recv_poll_fd(s->s_data, fdp));
+	}
+	return (sock_get_fd(s, NNI_PROTO_FLAG_RCV, fdp));
 }
 
 nni_msgq *
@@ -364,16 +328,15 @@ nni_sock_recvq(nni_sock *s)
 int
 nni_sock_find(nni_sock **sockp, uint32_t id)
 {
-	int       rv;
+	int       rv = 0;
 	nni_sock *s;
 
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
 	nni_mtx_lock(&sock_lk);
 	if ((s = nni_id_get(&sock_ids, id)) != NULL) {
 		if (s->s_closed) {
 			rv = NNG_ECLOSED;
+		} else if (s->s_device) {
+			rv = NNG_EBUSY;
 		} else {
 			s->s_ref++;
 			*sockp = s;
@@ -383,6 +346,47 @@ nni_sock_find(nni_sock **sockp, uint32_t id)
 	}
 	nni_mtx_unlock(&sock_lk);
 
+	return (rv);
+}
+
+nng_err
+nni_sock_device_hold(nni_sock *s1, nni_sock *s2)
+{
+	nng_err rv = NNG_OK;
+
+	if ((s1 == NULL) || (s2 == NULL)) {
+		return (NNG_EINVAL);
+	}
+
+	if (((uintptr_t) s1 < (uintptr_t) s2) || (s2 == s1)) {
+		nni_mtx_lock(&s1->s_mx);
+		if (s2 != s1) {
+			nni_mtx_lock(&s2->s_mx);
+		}
+	} else {
+		nni_mtx_lock(&s2->s_mx);
+		nni_mtx_lock(&s1->s_mx);
+	}
+
+	nni_mtx_lock(&sock_lk);
+	if (s1->s_closed || s2->s_closed || s1->s_closing || s2->s_closing) {
+		rv = NNG_ECLOSED;
+	} else if (s1->s_device || s2->s_device) {
+		rv = NNG_EBUSY;
+	} else {
+		s1->s_device = true;
+		s1->s_ref++;
+		if (s2 != s1) {
+			s2->s_device = true;
+			s2->s_ref++;
+		}
+	}
+	nni_mtx_unlock(&sock_lk);
+
+	nni_mtx_unlock(&s1->s_mx);
+	if (s2 != s1) {
+		nni_mtx_unlock(&s2->s_mx);
+	}
 	return (rv);
 }
 
@@ -425,12 +429,6 @@ sock_stats_init(nni_sock *s)
 		.si_name = "id",
 		.si_desc = "socket identifier",
 		.si_type = NNG_STAT_ID,
-	};
-	static const nni_stat_info name_info = {
-		.si_name  = "name",
-		.si_desc  = "socket name",
-		.si_type  = NNG_STAT_STRING,
-		.si_alloc = true,
 	};
 	static const nni_stat_info protocol_info = {
 		.si_name = "protocol",
@@ -484,7 +482,7 @@ sock_stats_init(nni_sock *s)
 	};
 	static const nni_stat_info rx_bytes_info = {
 		.si_name   = "rx_bytes",
-		.si_desc   = "received messages",
+		.si_desc   = "received bytes",
 		.si_type   = NNG_STAT_COUNTER,
 		.si_unit   = NNG_UNIT_BYTES,
 		.si_atomic = true,
@@ -492,7 +490,6 @@ sock_stats_init(nni_sock *s)
 
 	nni_stat_init(&s->st_root, &root_info);
 	sock_stat_init(s, &s->st_id, &id_info);
-	sock_stat_init(s, &s->st_name, &name_info);
 	sock_stat_init(s, &s->st_protocol, &protocol_info);
 	sock_stat_init(s, &s->st_dialers, &dialers_info);
 	sock_stat_init(s, &s->st_listeners, &listeners_info);
@@ -504,7 +501,6 @@ sock_stats_init(nni_sock *s)
 	sock_stat_init(s, &s->st_rx_bytes, &rx_bytes_info);
 
 	nni_stat_set_id(&s->st_id, (int) s->s_id);
-	nni_stat_set_string(&s->st_name, s->s_name);
 	nni_stat_set_string(&s->st_protocol, nni_sock_proto_name(s));
 }
 #endif
@@ -512,8 +508,6 @@ sock_stats_init(nni_sock *s)
 static void
 sock_destroy(nni_sock *s)
 {
-	nni_sockopt *sopt;
-
 #ifdef NNG_ENABLE_STATS
 	nni_stat_unregister(&s->st_root);
 #endif
@@ -521,13 +515,6 @@ sock_destroy(nni_sock *s)
 	if (s->s_data != NULL) {
 		s->s_sock_ops.sock_fini(s->s_data);
 	}
-
-	nni_mtx_lock(&s->s_mx);
-	while ((sopt = nni_list_first(&s->s_options)) != NULL) {
-		nni_list_remove(&s->s_options, sopt);
-		nni_free_opt(sopt);
-	}
-	nni_mtx_unlock(&s->s_mx);
 
 	nni_msgq_fini(s->s_urq);
 	nni_msgq_fini(s->s_uwq);
@@ -555,7 +542,7 @@ nni_sock_create(nni_sock **sp, const nni_proto *proto)
 	s->s_rcvtimeo  = -1;
 	s->s_reconn    = NNI_SECOND;
 	s->s_reconnmax = 0;
-	s->s_rcvmaxsz  = 0;
+	s->s_rcvmaxsz  = NNI_RECVMAXSZ_DEFAULT;
 	s->s_id        = 0;
 	s->s_ref       = 0;
 	s->s_self_id   = proto->proto_self;
@@ -565,6 +552,7 @@ nni_sock_create(nni_sock **sp, const nni_proto *proto)
 	s->s_pipe_ops  = *proto->proto_pipe_ops;
 	s->s_closed    = false;
 	s->s_closing   = false;
+	s->s_device    = false;
 
 	if (proto->proto_ctx_ops != NULL) {
 		s->s_ctx_ops = *proto->proto_ctx_ops;
@@ -574,7 +562,6 @@ nni_sock_create(nni_sock **sp, const nni_proto *proto)
 	NNI_ASSERT(s->s_sock_ops.sock_close != NULL);
 
 	NNI_LIST_NODE_INIT(&s->s_node);
-	NNI_LIST_INIT(&s->s_options, nni_sockopt, node);
 	NNI_LIST_INIT(&s->s_ctxs, nni_ctx, c_node);
 	NNI_LIST_INIT(&s->s_pipes, nni_pipe, p_sock_node);
 	NNI_LIST_INIT(&s->s_listeners, nni_listener, l_node);
@@ -599,10 +586,6 @@ nni_sock_create(nni_sock **sp, const nni_proto *proto)
 	    sizeof(nni_duration), NNI_TYPE_DURATION);
 	(void) nni_sock_setopt(s, NNG_OPT_RECVTIMEO, &s->s_rcvtimeo,
 	    sizeof(nni_duration), NNI_TYPE_DURATION);
-	(void) nni_sock_setopt(s, NNG_OPT_RECONNMINT, &s->s_reconn,
-	    sizeof(nni_duration), NNI_TYPE_DURATION);
-	(void) nni_sock_setopt(s, NNG_OPT_RECONNMAXT, &s->s_reconnmax,
-	    sizeof(nni_duration), NNI_TYPE_DURATION);
 	(void) nni_sock_setopt(s, NNG_OPT_RECVMAXSZ, &s->s_rcvmaxsz,
 	    sizeof(size_t), NNI_TYPE_SIZE);
 
@@ -623,12 +606,9 @@ nni_sock_open(nni_sock **sockp, const nni_proto *proto)
 	nni_sock *s = NULL;
 	int       rv;
 
-	if (proto->proto_version != NNI_PROTOCOL_VERSION) {
-		return (NNG_ENOTSUP);
-	}
+	NNI_ASSERT(nni_init_was_called());
 
-	if (((rv = nni_init()) != 0) ||
-	    ((rv = nni_sock_create(&s, proto)) != 0)) {
+	if ((rv = nni_sock_create(&s, proto)) != 0) {
 		return (rv);
 	}
 
@@ -644,12 +624,9 @@ nni_sock_open(nni_sock **sockp, const nni_proto *proto)
 	}
 	nni_mtx_unlock(&sock_lk);
 
-	(void) snprintf(s->s_name, sizeof(s->s_name), "%u", s->s_id);
-
 #ifdef NNG_ENABLE_STATS
 	nni_stat_set_id(&s->st_id, (int) s->s_id);
 	nni_stat_set_id(&s->st_root, (int) s->s_id);
-	nni_stat_set_string(&s->st_name, s->s_name);
 
 	nni_stat_register(&s->st_root);
 #endif
@@ -657,8 +634,8 @@ nni_sock_open(nni_sock **sockp, const nni_proto *proto)
 	return (0);
 }
 
-int
-nni_sock_shutdown(nni_sock *sock)
+static int
+sock_shutdown(nni_sock *sock, bool device)
 {
 	nni_pipe     *pipe;
 	nni_dialer   *d;
@@ -667,6 +644,14 @@ nni_sock_shutdown(nni_sock *sock)
 	nni_ctx      *nctx;
 
 	nni_mtx_lock(&sock->s_mx);
+	nni_mtx_lock(&sock_lk);
+	if (sock->s_device && !device) {
+		nni_mtx_unlock(&sock_lk);
+		nni_mtx_unlock(&sock->s_mx);
+		return (NNG_EBUSY);
+	}
+	nni_mtx_unlock(&sock_lk);
+
 	if (sock->s_closing) {
 		nni_mtx_unlock(&sock->s_mx);
 		return (NNG_ECLOSED);
@@ -686,6 +671,11 @@ nni_sock_shutdown(nni_sock *sock)
 		nni_dialer_close(d);
 		nni_mtx_lock(&sock->s_mx);
 	}
+
+	NNI_LIST_FOREACH (&sock->s_pipes, pipe) {
+		nni_pipe_close(pipe);
+	}
+
 	nni_mtx_unlock(&sock->s_mx);
 
 	nni_msgq_close(sock->s_urq);
@@ -709,38 +699,41 @@ nni_sock_shutdown(nni_sock *sock)
 	nni_mtx_unlock(&sock_lk);
 
 	nni_mtx_lock(&sock->s_mx);
-
-	NNI_LIST_FOREACH (&sock->s_pipes, pipe) {
-		nni_pipe_close(pipe);
-	}
-
 	while (!nni_list_empty(&sock->s_pipes)) {
 		nni_cv_wait(&sock->s_cv);
 	}
+	NNI_ASSERT(nni_list_first(&sock->s_pipes) == NULL);
+	nni_mtx_unlock(&sock->s_mx);
 
 	sock->s_sock_ops.sock_close(sock->s_data);
-
-	nni_cv_wake(&sock->s_cv);
-
-	NNI_ASSERT(nni_list_first(&sock->s_pipes) == NULL);
-
-	nni_mtx_unlock(&sock->s_mx);
 
 	return (0);
 }
 
-void
-nni_sock_close(nni_sock *s)
+int
+nni_sock_shutdown(nni_sock *sock)
 {
-	nni_sock_shutdown(s);
+	return (sock_shutdown(sock, false));
+}
+
+static int
+sock_close(nni_sock *s, bool device)
+{
+	int rv;
+
+	if (((rv = sock_shutdown(s, device)) != 0) && (rv != NNG_ECLOSED)) {
+		nni_sock_rele(s);
+		return (rv);
+	}
 
 	nni_mtx_lock(&sock_lk);
 	if (s->s_closed) {
 		nni_mtx_unlock(&sock_lk);
 		nni_sock_rele(s);
-		return;
+		return (0);
 	}
 	s->s_closed = true;
+	s->s_device = false;
 	nni_id_remove(&sock_ids, s->s_id);
 
 	nni_list_node_remove(&s->s_node);
@@ -757,6 +750,19 @@ nni_sock_close(nni_sock *s)
 	nni_mtx_unlock(&s->s_mx);
 
 	sock_destroy(s);
+	return (0);
+}
+
+int
+nni_sock_close(nni_sock *s)
+{
+	return (sock_close(s, false));
+}
+
+void
+nni_sock_close_device(nni_sock *s)
+{
+	(void) sock_close(s, true);
 }
 
 void
@@ -773,7 +779,7 @@ nni_sock_closeall(void)
 		s->s_ref++;
 		nni_list_node_remove(&s->s_node);
 		nni_mtx_unlock(&sock_lk);
-		nni_sock_close(s);
+		nni_sock_close_device(s);
 	}
 }
 
@@ -845,20 +851,27 @@ nni_sock_proto_data(nni_sock *sock)
 	return (sock->s_data);
 }
 
-void *
-nni_ctx_proto_data(nni_ctx *ctx)
-{
-	return (ctx->c_data);
-}
-
 int
 nni_sock_add_listener(nni_sock *s, nni_listener *l)
 {
-	nni_sockopt *sopt;
-	int          rv;
+	int rv;
 
 	if ((rv = nni_listener_hold(l)) != 0) {
 		return (rv);
+	}
+
+	for (int i = 0; ep_options[i].eo_name != NULL; i++) {
+		uint64_t             val;
+		const nni_ep_option *o = &ep_options[i];
+		rv = nni_sock_getopt(s, o->eo_name, &val, NULL, o->eo_type);
+		if (rv == 0) {
+			rv = nni_listener_setopt(
+			    l, o->eo_name, &val, 0, o->eo_type);
+		}
+		if (rv != 0 && rv != NNG_ENOTSUP) {
+			nni_listener_rele(l);
+			return (rv);
+		}
 	}
 
 	nni_mtx_lock(&s->s_mx);
@@ -866,16 +879,6 @@ nni_sock_add_listener(nni_sock *s, nni_listener *l)
 		nni_mtx_unlock(&s->s_mx);
 		nni_listener_rele(l);
 		return (NNG_ECLOSED);
-	}
-
-	NNI_LIST_FOREACH (&s->s_options, sopt) {
-		int rv;
-		rv = nni_listener_setopt(
-		    l, sopt->name, sopt->data, sopt->sz, sopt->typ);
-		if ((rv != 0) && (rv != NNG_ENOTSUP)) {
-			nni_mtx_unlock(&s->s_mx);
-			return (rv);
-		}
 	}
 
 	nni_list_append(&s->s_listeners, l);
@@ -903,11 +906,23 @@ nni_sock_remove_listener(nni_listener *l)
 int
 nni_sock_add_dialer(nni_sock *s, nni_dialer *d)
 {
-	nni_sockopt *sopt;
-	int          rv;
+	int rv;
 
 	if ((rv = nni_dialer_hold(d)) != 0) {
 		return (rv);
+	}
+	for (int i = 0; ep_options[i].eo_name != NULL; i++) {
+		uint64_t             val;
+		const nni_ep_option *o = &ep_options[i];
+		rv = nni_sock_getopt(s, o->eo_name, &val, NULL, o->eo_type);
+		if (rv == 0) {
+			rv = nni_dialer_setopt(
+			    d, o->eo_name, &val, 0, o->eo_type);
+		}
+		if (rv != 0 && rv != NNG_ENOTSUP) {
+			nni_dialer_rele(d);
+			return (rv);
+		}
 	}
 
 	nni_mtx_lock(&s->s_mx);
@@ -915,16 +930,6 @@ nni_sock_add_dialer(nni_sock *s, nni_dialer *d)
 		nni_mtx_unlock(&s->s_mx);
 		nni_dialer_rele(d);
 		return (NNG_ECLOSED);
-	}
-
-	NNI_LIST_FOREACH (&s->s_options, sopt) {
-		int rv;
-		rv = nni_dialer_setopt(
-		    d, sopt->name, sopt->data, sopt->sz, sopt->typ);
-		if ((rv != 0) && (rv != NNG_ENOTSUP)) {
-			nni_mtx_unlock(&s->s_mx);
-			return (rv);
-		}
 	}
 
 	nni_list_append(&s->s_dialers, d);
@@ -953,9 +958,7 @@ int
 nni_sock_setopt(
     nni_sock *s, const char *name, const void *v, size_t sz, nni_type t)
 {
-	int          rv;
-	nni_sockopt *optv;
-	nni_sockopt *oldv = NULL;
+	int rv;
 
 	nni_mtx_lock(&s->s_mx);
 	if (s->s_closing) {
@@ -970,141 +973,8 @@ nni_sock_setopt(
 	}
 
 	rv = nni_setopt(sock_options, name, s, v, sz, t);
-	if (rv != NNG_ENOTSUP) {
-		nni_mtx_unlock(&s->s_mx);
-		return (rv);
-	}
 	nni_mtx_unlock(&s->s_mx);
 
-	if ((strcmp(name, NNG_OPT_RECONNMINT) == 0) ||
-	    (strcmp(name, NNG_OPT_RECONNMAXT) == 0)) {
-		if ((rv = nni_copyin_ms(NULL, v, sz, t)) != 0) {
-			return (rv);
-		}
-
-	} else if (strcmp(name, NNG_OPT_RECVMAXSZ) == 0) {
-		if ((rv = nni_copyin_size(NULL, v, sz, 0, NNI_MAXSZ, t)) !=
-		    0) {
-			return (rv);
-		}
-
-#if !defined(NNG_ELIDE_DEPRECATED)
-	} else if ((strcmp(name, NNG_OPT_TCP_KEEPALIVE) == 0) ||
-	    (strcmp(name, NNG_OPT_TCP_NODELAY)) == 0) {
-		if ((rv = nni_copyin_bool(NULL, v, sz, t)) != 0) {
-			return (rv);
-		}
-#endif
-
-#if defined(NNG_SUPP_TLS) && !defined(NNG_ELIDE_DEPRECATED)
-	} else if (strcmp(name, NNG_OPT_TLS_CONFIG) == 0) {
-		nng_tls_config *tc;
-		if ((rv = nni_copyin_ptr((void **) &tc, v, sz, t)) != 0) {
-			return (rv);
-		}
-		nng_tls_config_hold(tc);
-
-	} else if ((strcmp(name, NNG_OPT_TLS_SERVER_NAME) == 0) ||
-	    (strcmp(name, NNG_OPT_TLS_CA_FILE) == 0) ||
-	    (strcmp(name, NNG_OPT_TLS_CERT_KEY_FILE) == 0)) {
-		if ((t != NNI_TYPE_OPAQUE) && (t != NNI_TYPE_STRING)) {
-			return (NNG_EBADTYPE);
-		}
-		if (nni_strnlen(v, sz) >= sz) {
-			return (NNG_EINVAL);
-		}
-	} else if ((strcmp(name, NNG_OPT_TLS_AUTH_MODE) == 0)) {
-		if ((rv = nni_copyin_int(NULL, v, sz, 0, 2, t)) != 0) {
-			return (rv);
-		}
-#endif
-
-#if defined(NNG_PLATFORM_POSIX) && !defined(NNG_ELIDE_DEPRECATED)
-	} else if (strcmp(name, NNG_OPT_IPC_PERMISSIONS) == 0) {
-		if ((rv = nni_copyin_int(NULL, v, sz, 0, 07777, t)) != 0) {
-			return (rv);
-		}
-#endif
-
-#if defined(NNG_PLATFORM_WINDOWS) && !defined(NNG_ELIDE_DEPRECATED)
-	} else if (strcmp(name, NNG_OPT_IPC_SECURITY_DESCRIPTOR) == 0) {
-		if ((rv = nni_copyin_ptr(NULL, v, sz, t)) == 0) {
-			return (rv);
-		}
-#endif
-	}
-
-	if ((optv = NNI_ALLOC_STRUCT(optv)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	if ((optv->data = nni_alloc(sz)) == NULL) {
-		NNI_FREE_STRUCT(optv);
-		return (NNG_ENOMEM);
-	}
-	if ((optv->name = nni_strdup(name)) == NULL) {
-		nni_free(optv->data, sz);
-		NNI_FREE_STRUCT(optv);
-		return (NNG_ENOMEM);
-	}
-	memcpy(optv->data, v, sz);
-	optv->sz  = sz;
-	optv->typ = t;
-	NNI_LIST_NODE_INIT(&optv->node);
-
-	nni_mtx_lock(&s->s_mx);
-	NNI_LIST_FOREACH (&s->s_options, oldv) {
-		if (strcmp(oldv->name, name) == 0) {
-			if ((oldv->sz != sz) ||
-			    (memcmp(oldv->data, v, sz) != 0)) {
-				break;
-			}
-
-			nni_mtx_unlock(&s->s_mx);
-			nni_free_opt(optv);
-			return (0);
-		}
-	}
-
-#ifndef NNG_ELIDE_DEPRECATED
-	nni_dialer   *d;
-	nni_listener *l;
-
-	NNI_LIST_FOREACH (&s->s_listeners, l) {
-		int x;
-		x = nni_listener_setopt(l, optv->name, optv->data, sz, t);
-		if (x != NNG_ENOTSUP) {
-			if ((rv = x) != 0) {
-				nni_mtx_unlock(&s->s_mx);
-				nni_free_opt(optv);
-				return (rv);
-			}
-		}
-	}
-	NNI_LIST_FOREACH (&s->s_dialers, d) {
-		int x;
-		x = nni_dialer_setopt(d, optv->name, optv->data, sz, t);
-		if (x != NNG_ENOTSUP) {
-			if ((rv = x) != 0) {
-				nni_mtx_unlock(&s->s_mx);
-				nni_free_opt(optv);
-				return (rv);
-			}
-		}
-	}
-#endif
-
-	if (rv == 0) {
-		if (oldv != NULL) {
-			nni_list_remove(&s->s_options, oldv);
-			nni_free_opt(oldv);
-		}
-
-		nni_list_append(&s->s_options, optv);
-	} else {
-		nni_free_opt(optv);
-	}
-
-	nni_mtx_unlock(&s->s_mx);
 	return (rv);
 }
 
@@ -1112,8 +982,7 @@ int
 nni_sock_getopt(
     nni_sock *s, const char *name, void *val, size_t *szp, nni_type t)
 {
-	int          rv;
-	nni_sockopt *sopt;
+	int rv;
 
 	nni_mtx_lock(&s->s_mx);
 	if (s->s_closing) {
@@ -1134,35 +1003,6 @@ nni_sock_getopt(
 		return (rv);
 	}
 
-	NNI_LIST_FOREACH (&s->s_options, sopt) {
-		if (strcmp(sopt->name, name) == 0) {
-			size_t sz = sopt->sz;
-
-			if ((sopt->typ != NNI_TYPE_OPAQUE) &&
-			    (t != sopt->typ)) {
-
-				if (t != NNI_TYPE_OPAQUE) {
-					nni_mtx_unlock(&s->s_mx);
-					return (NNG_EBADTYPE);
-				}
-				if (*szp != sopt->sz) {
-					nni_mtx_unlock(&s->s_mx);
-					return (NNG_EINVAL);
-				}
-			}
-
-			if (szp != NULL) {
-				if (sopt->sz > *szp) {
-					sz = *szp;
-				}
-				*szp = sopt->sz;
-			}
-			memcpy(val, sopt->data, sz);
-			rv = 0;
-			break;
-		}
-	}
-
 	nni_mtx_unlock(&s->s_mx);
 	return (rv);
 }
@@ -1176,26 +1016,29 @@ nni_sock_flags(nni_sock *sock)
 void
 nni_sock_set_pipe_cb(nni_sock *s, int ev, nng_pipe_cb cb, void *arg)
 {
-	if ((ev >= 0) && (ev < NNG_PIPE_EV_NUM)) {
+	if ((ev > NNG_PIPE_EV_NONE) && (ev < NNG_PIPE_EV_NUM)) {
 		nni_mtx_lock(&s->s_pipe_cbs_mtx);
 		s->s_pipe_cbs[ev].cb_fn  = cb;
 		s->s_pipe_cbs[ev].cb_arg = arg;
+		s->s_want_evs            = false;
+		for (ev = NNG_PIPE_EV_NONE; ev < NNG_PIPE_EV_NUM; ev++) {
+			if (s->s_pipe_cbs[ev].cb_fn != NULL) {
+				s->s_want_evs = true;
+			}
+		}
 		nni_mtx_unlock(&s->s_pipe_cbs_mtx);
 	}
 }
 
 int
-nni_ctx_find(nni_ctx **cp, uint32_t id, bool closing)
+nni_ctx_find(nni_ctx **cp, uint32_t id)
 {
-	int      rv;
+	int      rv = 0;
 	nni_ctx *ctx;
 
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
 	nni_mtx_lock(&sock_lk);
 	if ((ctx = nni_id_get(&ctx_ids, id)) != NULL) {
-		if (ctx->c_closed || ((!closing) && ctx->c_sock->s_closed)) {
+		if (ctx->c_closed || ctx->c_sock->s_closed) {
 			rv = NNG_ECLOSED;
 		} else {
 			ctx->c_ref++;
@@ -1207,6 +1050,12 @@ nni_ctx_find(nni_ctx **cp, uint32_t id, bool closing)
 	nni_mtx_unlock(&sock_lk);
 
 	return (rv);
+}
+
+void *
+nni_ctx_proto_data(nni_ctx *ctx)
+{
+	return (ctx->c_data);
 }
 
 static void
@@ -1407,24 +1256,16 @@ nni_dialer_timer_start(nni_dialer *d)
 	nni_mtx_unlock(&s->s_mx);
 }
 
-void
-nni_dialer_add_pipe(nni_dialer *d, void *tpipe)
+static void
+dialer_start_pipe(nni_dialer *d, nni_pipe *p)
 {
 	nni_sock *s = d->d_sock;
-	nni_pipe *p;
 
 	nni_mtx_lock(&s->s_mx);
-
-	if (nni_pipe_create_dialer(&p, d, tpipe) != 0) {
-		nni_mtx_unlock(&s->s_mx);
-		return;
-	}
-
-	nni_list_append(&d->d_pipes, p);
-	nni_list_append(&s->s_pipes, p);
 	d->d_pipe     = p;
 	d->d_currtime = d->d_inirtime;
 	nni_mtx_unlock(&s->s_mx);
+
 #ifdef NNG_ENABLE_STATS
 	nni_stat_inc(&s->st_pipes, 1);
 	nni_stat_inc(&d->st_pipes, 1);
@@ -1441,7 +1282,8 @@ nni_dialer_add_pipe(nni_dialer *d, void *tpipe)
 			char addr[NNG_MAXADDRSTRLEN];
 			nng_log_debug("NNG-PIPEREJECT",
 			    "Pipe on socket<%u> from %s rejected by callback",
-			    nni_pipe_sock_id(p), nni_pipe_peer_addr(p, addr));
+			    nni_pipe_sock_id(p),
+			    nni_pipe_peer_str_addr(p, addr));
 		}
 		nni_pipe_rele(p);
 		return;
@@ -1463,10 +1305,13 @@ nni_dialer_add_pipe(nni_dialer *d, void *tpipe)
 #endif
 	nni_pipe_run_cb(p, NNG_PIPE_EV_ADD_POST);
 	if (nng_log_get_level() >= NNG_LOG_DEBUG) {
-		char addr[NNG_MAXADDRSTRLEN];
+		char peer_addr[NNG_MAXADDRSTRLEN];
+		char self_addr[NNG_MAXADDRSTRLEN];
 		nng_log_debug("NNG-CONNECT",
-		    "Connected pipe<%u> on socket<%u> to %s", nni_pipe_id(p),
-		    nni_sock_id(s), nni_pipe_peer_addr(p, addr));
+		    "Connected pipe<%u> on socket<%u> at %s to %s",
+		    nni_pipe_id(p), nni_sock_id(s),
+		    nni_pipe_self_str_addr(p, self_addr),
+		    nni_pipe_peer_str_addr(p, peer_addr));
 	}
 	nni_pipe_rele(p);
 }
@@ -1480,6 +1325,10 @@ nni_dialer_shutdown(nni_dialer *d)
 	if (nni_atomic_flag_test_and_set(&d->d_closing)) {
 		return;
 	}
+
+	nni_mtx_lock(&s->s_mx);
+	d->d_stopping = true;
+	nni_mtx_unlock(&s->s_mx);
 
 	nni_dialer_stop(d);
 
@@ -1531,21 +1380,11 @@ nni_dialer_reap(nni_dialer *d)
 	nni_reap(&dialer_reap_list, d);
 }
 
-void
-nni_listener_add_pipe(nni_listener *l, void *tpipe)
+static void
+listener_start_pipe(nni_listener *l, nni_pipe *p)
 {
 	nni_sock *s = l->l_sock;
-	nni_pipe *p;
 
-	nni_mtx_lock(&s->s_mx);
-	if (nni_pipe_create_listener(&p, l, tpipe) != 0) {
-		nni_mtx_unlock(&s->s_mx);
-		return;
-	}
-
-	nni_list_append(&l->l_pipes, p);
-	nni_list_append(&s->s_pipes, p);
-	nni_mtx_unlock(&s->s_mx);
 #ifdef NNG_ENABLE_STATS
 	nni_stat_inc(&l->st_pipes, 1);
 	nni_stat_inc(&s->st_pipes, 1);
@@ -1577,11 +1416,15 @@ nni_listener_add_pipe(nni_listener *l, void *tpipe)
 #endif
 	nni_pipe_run_cb(p, NNG_PIPE_EV_ADD_POST);
 	if (nng_log_get_level() >= NNG_LOG_DEBUG) {
-		char addr[NNG_MAXADDRSTRLEN];
+		char peer_addr[NNG_MAXADDRSTRLEN];
+		char self_addr[NNG_MAXADDRSTRLEN];
 		nng_log_debug("NNG-ACCEPT",
-		    "Accepted pipe<%u> on socket<%u> from %s", nni_pipe_id(p),
-		    nni_sock_id(s), nni_pipe_peer_addr(p, addr));
+		    "Accepted pipe<%u> on socket<%u> at %s from %s",
+		    nni_pipe_id(p), nni_sock_id(s),
+		    nni_pipe_self_str_addr(p, self_addr),
+		    nni_pipe_peer_str_addr(p, peer_addr));
 	}
+
 	nni_pipe_rele(p);
 }
 
@@ -1647,29 +1490,71 @@ nni_listener_reap(nni_listener *l)
 }
 
 void
+nni_pipe_add(nni_pipe *p)
+{
+	nni_sock     *s = p->p_sock;
+	nni_dialer   *d = p->p_dialer;
+	nni_listener *l = p->p_listener;
+
+	nni_mtx_lock(&s->s_mx);
+	nni_list_append(&s->s_pipes, p);
+	if (d != NULL) {
+		NNI_ASSERT(l == NULL);
+		nni_list_append(&d->d_pipes, p);
+	}
+	if (l != NULL) {
+		NNI_ASSERT(d == NULL);
+		nni_list_append(&l->l_pipes, p);
+	}
+	nni_mtx_unlock(&s->s_mx);
+}
+
+void
+nni_pipe_start(nni_pipe *p)
+{
+	NNI_ASSERT(p->p_listener == NULL || p->p_dialer == NULL);
+	NNI_ASSERT(p->p_listener != NULL || p->p_dialer != NULL);
+
+	if (p->p_listener) {
+		listener_start_pipe(p->p_listener, p);
+	} else if (p->p_dialer) {
+		dialer_start_pipe(p->p_dialer, p);
+	}
+}
+
+void
 nni_pipe_run_cb(nni_pipe *p, nng_pipe_ev ev)
 {
-	nni_sock   *s = p->p_sock;
-	nng_pipe_cb cb;
-	void       *arg;
+	nni_sock      *s = p->p_sock;
+	nng_pipe_cb    cb;
+	void          *arg;
+	bool           wantevs;
+	static nni_mtx serialize = NNI_MTX_INITIALIZER;
 
 	nni_mtx_lock(&s->s_pipe_cbs_mtx);
-	if (!p->p_cbs) {
-		if (ev == NNG_PIPE_EV_ADD_PRE) {
-			p->p_cbs = true;
-		} else {
-			nni_mtx_unlock(&s->s_pipe_cbs_mtx);
-			return;
-		}
-	}
-	cb  = s->s_pipe_cbs[ev].cb_fn;
-	arg = s->s_pipe_cbs[ev].cb_arg;
+	cb      = s->s_pipe_cbs[ev].cb_fn;
+	arg     = s->s_pipe_cbs[ev].cb_arg;
+	wantevs = s->s_want_evs;
 	nni_mtx_unlock(&s->s_pipe_cbs_mtx);
 
-	if (cb != NULL) {
+	if (wantevs) {
+		nni_mtx_lock(&serialize);
+		if (p->p_last_event == NNG_PIPE_EV_NONE &&
+		    ev != NNG_PIPE_EV_ADD_PRE) {
+			nni_mtx_unlock(&serialize);
+			return;
+		}
+		if (p->p_last_event >= ev) {
+			nni_mtx_unlock(&serialize);
+			return;
+		}
+		p->p_last_event = ev;
 		nng_pipe pid;
 		pid.id = p->p_id;
-		cb(pid, ev, arg);
+		if (cb != NULL) {
+			cb(pid, ev, arg);
+		}
+		nni_mtx_unlock(&serialize);
 	}
 }
 
@@ -1681,9 +1566,7 @@ nni_pipe_remove(nni_pipe *p)
 
 	nni_mtx_lock(&s->s_mx);
 #ifdef NNG_ENABLE_STATS
-	if (nni_list_node_active(&p->p_sock_node)) {
-		nni_stat_dec(&s->st_pipes, 1);
-	}
+	nni_stat_dec(&s->st_pipes, 1);
 	if (p->p_listener != NULL) {
 		nni_stat_dec(&p->p_listener->st_pipes, 1);
 	}
@@ -1693,11 +1576,12 @@ nni_pipe_remove(nni_pipe *p)
 #endif
 	nni_list_node_remove(&p->p_sock_node);
 	nni_list_node_remove(&p->p_ep_node);
-	p->p_listener = NULL;
-	p->p_dialer   = NULL;
 	if ((d != NULL) && (d->d_pipe == p)) {
 		d->d_pipe = NULL;
-		dialer_timer_start_locked(d);
+		if (!d->d_stopping) {
+			dialer_timer_start_locked(
+			    d);
+		}
 	}
 	nni_cv_wake(&s->s_cv);
 	nni_mtx_unlock(&s->s_mx);

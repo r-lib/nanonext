@@ -152,16 +152,23 @@ recv_aio <- function(
 #' A device runs on background threads and relays messages until it is stopped or
 #' an error occurs. The returned 'sendAio' resolves only at that point: its
 #' `$result` is an 'unresolved' logical NA while the device is running, and
-#' otherwise the integer exit code (usually the error that caused it to stop,
-#' such as a Socket being closed).
+#' otherwise the integer exit code (20 if stopped by [stop_aio()], or the error
+#' that caused it to stop).
 #'
 #' Both Sockets must be opened in raw mode (see [socket()]) and use complementary
 #' protocols, that is the peer protocol of each must be the protocol of the other
 #' (for example two 'pair' Sockets, or a 'pub' and a 'sub' Socket). The same
-#' Socket may be supplied for both arguments to create a reflector.
+#' Socket may be supplied for both arguments to create a reflector. If the
+#' Sockets are unsuitable, the device does not start: `$result` is an error and
+#' the Sockets remain usable.
 #'
-#' To stop the device, use [stop_aio()], or close either of the Sockets. To block
-#' and wait for the device to stop, use [call_aio()].
+#' Once started, the device owns both Sockets. To stop the device, use
+#' [stop_aio()] on the returned 'sendAio', or allow it to be garbage collected.
+#' Stopping the device closes both Sockets, after which [close()] on either
+#' returns error 7 (Object closed). While the device is running, [close()] on
+#' either Socket returns error 4 (Resource busy) without affecting the device,
+#' as does starting another device on either Socket. To block and wait for the
+#' device to stop, use [call_aio()].
 #'
 #' @param s1 a Socket, in raw mode.
 #' @param s2 a Socket, in raw mode, using the complementary protocol to `s1`. If
@@ -180,8 +187,6 @@ recv_aio <- function(
 #'
 #' stop_aio(dev)
 #' dev$result
-#' close(s1)
-#' close(s2)
 #'
 #' @export
 #'

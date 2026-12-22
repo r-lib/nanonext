@@ -23,7 +23,12 @@
 #include <sys/un.h>
 
 #ifndef NNG_HAVE_INET6
+#ifdef NNG_HAVE_INET6_BSD
+#define NNG_HAVE_INET6
+#include <netinet6/in6.h>
+#else
 #undef NNG_ENABLE_IPV6
+#endif
 #endif
 
 size_t
@@ -113,10 +118,7 @@ nni_posix_sockaddr2nn(nni_sockaddr *na, const void *sa, size_t sz)
 	nng_sockaddr_in6          *nsin6;
 #endif
 
-	if ((na == NULL) || (sa == NULL)) {
-		return (-1);
-	}
-	switch (((struct sockaddr *) sa)->sa_family) {
+	switch (((const struct sockaddr *) sa)->sa_family) {
 	case AF_INET:
 		if (sz < sizeof(*sin)) {
 			return (-1);

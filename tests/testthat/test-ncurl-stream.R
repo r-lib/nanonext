@@ -171,7 +171,7 @@ test_that("version, error, timing, URL, random, and status utilities retain thei
   expect_snapshot(error = TRUE, random("test"))
   expect_snapshot(error = TRUE, parse_url("tcp:/"))
   expect_identical(
-    parse_url("WSS://use:r@[::1]:444/path?q=1#name"),
+    parse_url("wss://use:r@[::1]:444/path?q=1#name"),
     c(
       scheme = "wss",
       userinfo = "use:r",
@@ -182,8 +182,15 @@ test_that("version, error, timing, URL, random, and status utilities retain thei
       fragment = "name"
     )
   )
-  expect_equal(unname(parse_url("://missing/scheme")["scheme"]), "")
+  expect_snapshot(error = TRUE, parse_url("WSS://host/"))
+  expect_snapshot(error = TRUE, parse_url("unknown://host/"))
+  expect_equal(unname(parse_url("://missing/scheme")["scheme"]), "http")
+  expect_equal(unname(parse_url("://")["scheme"]), "http")
+  expect_equal(unname(parse_url("t://host:1")["scheme"]), "tcp")
   expect_equal(unname(parse_url("tcp://")["port"]), "")
+  expect_equal(unname(parse_url("tcp://host")["port"]), "")
+  expect_equal(unname(parse_url("tcp://host:0")["port"]), "0")
+  expect_equal(unname(parse_url("http://host/")["port"]), "80")
   expect_identical(status_code(200L), "200 | OK")
   expect_identical(status_code(418L), "418 | I'm a teapot")
   expect_identical(status_code(599L), "599 | Unknown HTTP Status")
@@ -200,7 +207,7 @@ test_that("external echo WebSocket supports synchronous and asynchronous messagi
   defer(suppressWarnings(try(close(s_cleanup), silent = TRUE)), envir = environment())
   cv <- cv()
   expect_false(is.null(recv(s, block = 500L)))
-  expect_type(opt(s, "ws:response-headers"), "character")
+  expect_snapshot(error = TRUE, opt(s, "ws:response-headers"))
   expect_snapshot(error = TRUE, opt(s, "ws:request-headers") <- "test\n")
   expect_type(send(s, c("message1", "test"), block = 500L), "integer")
   expect_false(is.null(recv(s, block = FALSE)))
@@ -217,8 +224,8 @@ test_that("external echo WebSocket supports synchronous and asynchronous messagi
   expect_s3_class(sr <- recv_aio(s, mode = "double", timeout = 500L, cv = cv), "recvAio")
   expect_false(is.null(suppressWarnings(call_aio_(sr)[["data"]])))
   expect_true(cv_value(cv) > 0L)
-  expect_type(opt(s, "ws:request-headers"), "character")
-  expect_false(is.null(opt(s, "tcp-nodelay") <- FALSE))
+  expect_snapshot(error = TRUE, opt(s, "ws:request-headers"))
+  expect_snapshot(error = TRUE, opt(s, "tcp-nodelay") <- FALSE)
   expect_snapshot(error = TRUE, opt(s, "none"))
   expect_snapshot(error = TRUE, `opt<-`(s, "none", list()))
   expect_type(capture.output(print(s)), "character")

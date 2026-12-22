@@ -1,5 +1,5 @@
 //
-// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,13 +8,15 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
-
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "aio.h"
+#include "defs.h"
+#include "platform.h"
+#include "strs.h"
 #include "url.h"
 
 static uint8_t
@@ -32,7 +34,7 @@ url_hex_val(char c)
 	return (0);
 }
 
-static int
+static nng_err
 url_utf8_validate(void *arg)
 {
 	uint8_t *s = arg;
@@ -64,9 +66,8 @@ url_utf8_validate(void *arg)
 			if ((s[0] & 0xc0u) != 0x80) {
 				return (NNG_EINVAL);
 			}
+			v = (v << 6u) | (s[0] & 0x3fu);
 			s++;
-			v <<= 6u;
-			v += s[0] & 0x3fu;
 		}
 		if (v < minv) {
 			return (NNG_EINVAL);
@@ -78,7 +79,7 @@ url_utf8_validate(void *arg)
 			return (NNG_EINVAL);
 		}
 	}
-	return (0);
+	return (NNG_OK);
 }
 
 size_t
@@ -109,26 +110,19 @@ nni_url_decode(uint8_t *out, const char *in, size_t max_len)
 	return (len);
 }
 
-int
-nni_url_canonify_uri(char **outp, const char *in)
+nng_err
+nni_url_canonify_uri(char *out)
 {
-	char *  out;
-	size_t  src, dst, len;
+	size_t  src, dst;
 	uint8_t c;
 	int     rv;
 	bool    skip;
-
-	if ((out = nni_strdup(in)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	len = strlen(out);
 
 	src = dst = 0;
 	while ((c = out[src]) != 0) {
 		if (c == '%') {
 			if ((!isxdigit(out[src + 1])) ||
 			    (!isxdigit(out[src + 2]))) {
-				nni_free(out, len);
 				return (NNG_EINVAL);
 			}
 			c = url_hex_val(out[src + 1]);
@@ -205,32 +199,74 @@ nni_url_canonify_uri(char **outp, const char *in)
 	}
 	out[dst] = 0;
 
-	if ((rv = url_utf8_validate(out)) != 0) {
-		nni_free(out, len);
+	if ((rv = url_utf8_validate(out)) != NNG_OK) {
 		return (rv);
 	}
 
-	*outp = nni_strdup(out);
-	nni_free(out, len);
-	return (*outp == NULL ? NNG_ENOMEM : 0);
+	return (NNG_OK);
 }
 
 static struct {
 	const char *scheme;
-	const char *port;
+	uint16_t    port;
 } nni_url_default_ports[] = {
-	{ "git", "9418" },
-	{ "gopher", "70" },
-	{ "http", "80" },
-	{ "https", "443" },
-	{ "ssh", "22" },
-	{ "telnet", "23" },
-	{ "ws", "80" },
-	{ "wss", "443" },
-	{ NULL, NULL },
+	{ "git", 9418 },
+	{ "gopher", 70 },
+	{ "http", 80 },
+	{ "https", 443 },
+	{ "ssh", 22 },
+	{ "telnet", 23 },
+	{ "ws", 80 },
+	{ "ws4", 80 },
+	{ "ws6", 80 },
+	{ "wss", 443 },
+	{ "wss4", 443 },
+	{ "wss6", 443 },
+	{ NULL, 0 },
 };
 
-const char *
+static const char *nni_schemes[] = {
+	"http",
+	"http+unix",
+	"https",
+	"tcp",
+	"tcp4",
+	"tcp6",
+	"tls+tcp",
+	"tls+tcp4",
+	"tls+tcp6",
+	"socket",
+	"inproc",
+	"ipc",
+	"unix",
+	"winpipe",
+	"abstract",
+	"ws",
+	"ws4",
+	"ws6",
+	"wss",
+	"wss4",
+	"wss6",
+	"udp",
+	"udp4",
+	"udp6",
+	"dtls",
+	"dtls4",
+	"dtls6",
+	"file",
+	"mailto",
+	"gopher",
+	"ftp",
+	"ssh",
+	"git",
+	"telnet",
+	"irc",
+	"imap",
+	"imaps",
+	NULL,
+};
+
+uint16_t
 nni_url_default_port(const char *scheme)
 {
 	const char *s;
@@ -251,26 +287,17 @@ nni_url_default_port(const char *scheme)
 			break;
 		}
 	}
-	return ("");
+	return (0);
 }
 
-int
-nni_url_parse(nni_url **urlp, const char *raw)
+static nng_err
+nni_url_parse_inline_inner(nng_url *url, const char *raw)
 {
-	nni_url *   url;
 	size_t      len;
 	const char *s;
+	char       *p;
 	char        c;
 	int         rv;
-
-	if ((url = NNI_ALLOC_STRUCT(url)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-
-	if ((url->u_rawurl = nni_strdup(raw)) == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
-	}
 
 	s = raw;
 	for (len = 0; (c = s[len]) != ':'; len++) {
@@ -279,254 +306,406 @@ nni_url_parse(nni_url **urlp, const char *raw)
 		}
 	}
 	if (strncmp(s + len, "://", 3) != 0) {
-		rv = NNG_EINVAL;
-		goto error;
+		return (NNG_EINVAL);
 	}
 
-	if ((url->u_scheme = nni_alloc(len + 1)) == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
+	for (int i = 0; nni_schemes[i] != NULL; i++) {
+		if (strncmp(s, nni_schemes[i], len) == 0) {
+			url->u_scheme = nni_schemes[i];
+			break;
+		}
 	}
-	for (size_t i = 0; i < len; i++) {
-		url->u_scheme[i] = (char) tolower(s[i]);
+	if (url->u_scheme == NULL) {
+		return (NNG_ENOTSUP);
 	}
-	url->u_scheme[len] = '\0';
-	s += len + 3;
+	s += len;
+
+	if (strlen(s) >= sizeof(url->u_static)) {
+		url->u_buffer = nni_strdup(s);
+		url->u_bufsz  = strlen(s) + 1;
+	} else {
+		snprintf(url->u_static, sizeof(url->u_static), "%s", s);
+		url->u_buffer = url->u_static;
+		url->u_bufsz  = 0;
+	}
+
+	p = url->u_buffer + strlen("://");
+	s = p;
 
 	if ((strcmp(url->u_scheme, "ipc") == 0) ||
 	    (strcmp(url->u_scheme, "unix") == 0) ||
+	    (strcmp(url->u_scheme, "winpipe") == 0) ||
 	    (strcmp(url->u_scheme, "abstract") == 0) ||
-	    (strcmp(url->u_scheme, "inproc") == 0)) {
-		if ((url->u_path = nni_strdup(s)) == NULL) {
-			rv = NNG_ENOMEM;
-			goto error;
-		}
-		*urlp = url;
-		return (0);
+	    (strcmp(url->u_scheme, "inproc") == 0) ||
+	    (strcmp(url->u_scheme, "socket") == 0)) {
+		url->u_path     = p;
+		url->u_hostname = NULL;
+		url->u_query    = NULL;
+		url->u_fragment = NULL;
+		url->u_userinfo = NULL;
+		return (NNG_OK);
 	}
 
-	for (len = 0; (c = s[len]) != '/'; len++) {
-		if ((c == '\0') || (c == '#') || (c == '?')) {
+	for (;;) {
+		c = *p;
+		if ((c == '\0') || (c == '/') || (c == '#') || (c == '?')) {
+			*p = '\0';
+			memmove(url->u_buffer, s, strlen(s) + 1);
+			*p = c;
 			break;
 		}
-		if (c == '@') {
-			if (url->u_userinfo != NULL) {
-				rv = NNG_EINVAL;
-				goto error;
-			}
-			if ((url->u_userinfo = nni_alloc(len + 1)) == NULL) {
-				rv = NNG_ENOMEM;
-				goto error;
-			}
-			memcpy(url->u_userinfo, s, len);
-			url->u_userinfo[len] = '\0';
-			s += len + 1;
-			len = 0;
+		p++;
+	}
+
+	s           = p;
+	url->u_path = p;
+
+	url->u_hostname = url->u_buffer;
+
+	char *at;
+	if ((at = strchr(url->u_hostname, '@')) != NULL) {
+		url->u_userinfo = url->u_hostname;
+		*at++           = 0;
+		url->u_hostname = at;
+
+		if (strchr(url->u_hostname, '@') != NULL) {
+			return (NNG_EINVAL);
 		}
 	}
 
-	if (((len == 1) && (s[0] == '*')) ||
-	    ((len > 1) && (strncmp(s, "*:", 2) == 0))) {
-		s++;
-		len--;
+	if (strcmp(url->u_scheme, "http+unix") != 0) {
+		for (int i = 0; url->u_hostname[i]; i++) {
+			url->u_hostname[i] =
+			    (char) tolower(url->u_hostname[i]);
+		}
 	}
 
-	if ((url->u_host = nni_alloc(len + 1)) == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
-	}
-	for (size_t i = 0; i < len; i++) {
-		url->u_host[i] = (char) tolower(s[i]);
-	}
-	url->u_host[len] = '\0';
-	s += len;
-
-	if ((rv = nni_url_canonify_uri(&url->u_requri, s)) != 0) {
-		goto error;
+	if ((rv = nni_url_canonify_uri(p)) != 0) {
+		return (rv);
 	}
 
-	s = url->u_requri;
-	for (len = 0; (c = s[len]) != '\0'; len++) {
+	while ((c = *p) != '\0') {
 		if ((c == '?') || (c == '#')) {
 			break;
 		}
+		p++;
 	}
 
-	if ((url->u_path = nni_alloc(len + 1)) == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
-	}
-	memcpy(url->u_path, s, len);
-	url->u_path[len] = '\0';
-
-	s += len;
-
-	if (s[0] == '?') {
-		s++;
-		for (len = 0; (c = s[len]) != '\0'; len++) {
+	if (*p == '?') {
+		*p++         = '\0';
+		url->u_query = p;
+		while ((c = *p) != '\0') {
 			if (c == '#') {
+				*p++            = '\0';
+				url->u_fragment = p;
 				break;
 			}
+			p++;
 		}
-		if ((url->u_query = nni_alloc(len + 1)) == NULL) {
-			rv = NNG_ENOMEM;
-			goto error;
-		}
-		memcpy(url->u_query, s, len);
-		url->u_query[len] = '\0';
-		s += len;
+	} else if (c == '#') {
+		*p++            = '\0';
+		url->u_fragment = p;
 	}
-
-	if (s[0] == '#') {
-		if ((url->u_fragment = nni_strdup(s + 1)) == NULL) {
-			rv = NNG_ENOMEM;
-			goto error;
-		}
-	}
-
-	s = url->u_host;
-	if (s[0] == '[') {
-		s++;
-		for (len = 0; s[len] != ']'; len++) {
-			if (s[len] == '\0') {
-				rv = NNG_EINVAL;
-				goto error;
+	p = url->u_hostname;
+	if (*p == '[') {
+		url->u_hostname++;
+		p++;
+		while (*p != ']') {
+			if (*p++ == '\0') {
+				return (NNG_EINVAL);
 			}
 		}
-		if ((s[len + 1] != ':') && (s[len + 1] != '\0')) {
-			rv = NNG_EINVAL;
-			goto error;
+		*p++ = '\0';
+		if ((*p != ':') && (*p != '\0')) {
+			return (NNG_EINVAL);
 		}
 	} else {
-		for (len = 0; s[len] != ':'; len++) {
-			if (s[len] == '\0') {
-				break;
-			}
+		while (*p != ':' && *p != '\0') {
+			p++;
 		}
 	}
-	if ((url->u_hostname = nni_alloc(len + 1)) == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
+	if ((c = *p) == ':') {
+		*p++ = '\0';
 	}
-	memcpy(url->u_hostname, s, len);
-	url->u_hostname[len] = '\0';
-	s += len;
+	if (strlen(url->u_hostname) >=
+	    ((strcmp(url->u_scheme, "http+unix") == 0) ? (3 * NNG_MAXADDRLEN)
+	                                               : 256)) {
+		return (NNG_EINVAL);
+	}
+	if ((strcmp(url->u_scheme, "http+unix") == 0) &&
+	    (url->u_hostname[0] == '\0')) {
+		return (NNG_EINVAL);
+	}
+	if ((strcmp(url->u_scheme, "http+unix") == 0) && (c == ':')) {
+		return (NNG_EINVAL);
+	}
 
-	if (s[0] == ']') {
-		s++;
-	}
-	if (s[0] == ':') {
-		if (s[1] == '\0') {
-			rv = NNG_EINVAL;
-			goto error;
+	if (c == ':') {
+		if (*p == '\0') {
+			return (NNG_EINVAL);
 		}
-		url->u_port = nni_strdup(s + 1);
+		if (nni_get_port_by_name(p, &url->u_port) != 0) {
+			return (NNG_EINVAL);
+		}
 	} else {
-		url->u_port = nni_strdup(nni_url_default_port(url->u_scheme));
-	}
-	if (url->u_port == NULL) {
-		rv = NNG_ENOMEM;
-		goto error;
+		url->u_port = nni_url_default_port(url->u_scheme);
 	}
 
-	*urlp = url;
-	return (0);
+	return (NNG_OK);
+}
 
-error:
-	nni_url_free(url);
+nng_err
+nni_url_parse_inline(nng_url *url, const char *raw)
+{
+	nng_err rv = nni_url_parse_inline_inner(url, raw);
+	if (rv != NNG_OK) {
+		nni_url_fini(url);
+	}
 	return (rv);
 }
 
+nng_err
+nng_url_parse(nng_url **urlp, const char *raw)
+{
+	nng_url *url;
+	nng_err  rv;
+
+	if ((url = NNI_ALLOC_STRUCT(url)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if ((rv = nni_url_parse_inline(url, raw)) != 0) {
+		NNI_FREE_STRUCT(url);
+		return (rv);
+	}
+	*urlp = url;
+	return (NNG_OK);
+}
+
 void
-nni_url_free(nni_url *url)
+nni_url_fini(nng_url *url)
+{
+	if (url->u_bufsz != 0) {
+		nni_free(url->u_buffer, url->u_bufsz);
+		url->u_buffer = NULL;
+		url->u_bufsz  = 0;
+	}
+}
+
+void
+nng_url_free(nng_url *url)
 {
 	if (url != NULL) {
-		nni_strfree(url->u_rawurl);
-		nni_strfree(url->u_scheme);
-		nni_strfree(url->u_userinfo);
-		nni_strfree(url->u_host);
-		nni_strfree(url->u_hostname);
-		nni_strfree(url->u_port);
-		nni_strfree(url->u_path);
-		nni_strfree(url->u_query);
-		nni_strfree(url->u_fragment);
-		nni_strfree(url->u_requri);
+		nni_url_fini(url);
 		NNI_FREE_STRUCT(url);
 	}
 }
 
 int
-nni_url_asprintf(char **str, const nni_url *url)
+nng_url_sprintf(char *str, size_t size, const nng_url *url)
 {
-	const char *scheme = url->u_scheme;
-	const char *port   = url->u_port;
-	const char *host   = url->u_hostname;
-	const char *hostob = "";
-	const char *hostcb = "";
+	const char *scheme  = url->u_scheme;
+	const char *host    = url->u_hostname;
+	const char *hostob  = "";
+	const char *hostcb  = "";
+	bool        do_port = true;
 
-	if ((strcmp(scheme, "ipc") == 0) || (strcmp(scheme, "inproc") == 0) ||
-            (strcmp(scheme, "unix") == 0) ||
-            (strcmp(scheme, "ipc+abstract") == 0) ||
-	    (strcmp(scheme, "unix+abstract") == 0)) {
-		return (nni_asprintf(str, "%s://%s", scheme, url->u_path));
+	if (strcmp(scheme, "http+unix") == 0) {
+		do_port = false;
+	} else if ((strcmp(scheme, "ipc") == 0) ||
+	    (strcmp(scheme, "inproc") == 0) || (strcmp(scheme, "unix") == 0) ||
+	    (strcmp(scheme, "winpipe") == 0) ||
+	    (strcmp(scheme, "abstract") == 0) ||
+	    (strcmp(scheme, "socket") == 0)) {
+		return (snprintf(str, size, "%s://%s", scheme, url->u_path));
 	}
 
-	if (port != NULL) {
-		if ((strlen(port) == 0) ||
-		    (strcmp(nni_url_default_port(scheme), port) == 0)) {
-			port = NULL;
-		}
-	}
-	if (strcmp(host, "*") == 0) {
-		host = "";
+	if (url->u_port != 0 && url->u_port == nni_url_default_port(scheme)) {
+		do_port = false;
 	}
 	if (strchr(host, ':') != 0) {
 		hostob = "[";
 		hostcb = "]";
 	}
-	return (nni_asprintf(str, "%s://%s%s%s%s%s%s", scheme, hostob, host,
-	    hostcb, port != NULL ? ":" : "", port != NULL ? port : "",
-	    url->u_requri != NULL ? url->u_requri : ""));
+	char portstr[8];
+	if (do_port) {
+		snprintf(portstr, sizeof(portstr), ":%u", url->u_port);
+	} else {
+		portstr[0] = 0;
+	}
+	return (snprintf(str, size, "%s://%s%s%s%s%s%s%s%s%s", scheme, hostob,
+	    host, hostcb, portstr, url->u_path,
+	    url->u_query != NULL ? "?" : "",
+	    url->u_query != NULL ? url->u_query : "",
+	    url->u_fragment != NULL ? "#" : "",
+	    url->u_fragment != NULL ? url->u_fragment : ""));
 }
 
-int
-nni_url_asprintf_port(char **str, const nni_url *url, int port)
+nng_err
+nni_url_asprintf(char **str, const nng_url *url)
 {
-	char    portstr[16];
-	nni_url myurl = *url;
+	char  *result;
+	size_t sz;
+
+	sz = nng_url_sprintf(NULL, 0, url) + 1;
+	if ((result = nni_alloc(sz)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	nng_url_sprintf(result, sz, url);
+	*str = result;
+	return (NNG_OK);
+}
+
+nng_err
+nni_url_asprintf_port(char **str, const nng_url *url, int port)
+{
+	nng_url myurl = *url;
 
 	if (port > 0) {
-		(void) snprintf(portstr, sizeof(portstr), "%d", port);
-		myurl.u_port = portstr;
+		myurl.u_port = (uint16_t) port;
 	}
 	return (nni_url_asprintf(str, &myurl));
 }
 
 #define URL_COPYSTR(d, s) ((s != NULL) && ((d = nni_strdup(s)) == NULL))
 
-int
-nni_url_clone(nni_url **dstp, const nni_url *src)
+nng_err
+nni_url_clone_inline(nng_url *dst, const nng_url *src)
 {
-	nni_url *dst;
+	if (src->u_bufsz != 0) {
+		if ((dst->u_buffer = nni_alloc(src->u_bufsz)) == NULL) {
+			return (NNG_ENOMEM);
+		}
+		dst->u_bufsz = src->u_bufsz;
+		memcpy(dst->u_buffer, src->u_buffer, src->u_bufsz);
+	} else {
+		memcpy(dst->u_static, src->u_static, sizeof(src->u_static));
+		dst->u_buffer =
+		    dst->u_static + (src->u_buffer - src->u_static);
+	}
 
-	if ((dst = NNI_ALLOC_STRUCT(dst)) == NULL) {
-		return (NNG_ENOMEM);
+	if (src->u_hostname != NULL) {
+		dst->u_hostname =
+		    dst->u_buffer + (src->u_hostname - src->u_buffer);
 	}
-	if (URL_COPYSTR(dst->u_rawurl, src->u_rawurl) ||
-	    URL_COPYSTR(dst->u_scheme, src->u_scheme) ||
-	    URL_COPYSTR(dst->u_userinfo, src->u_userinfo) ||
-	    URL_COPYSTR(dst->u_host, src->u_host) ||
-	    URL_COPYSTR(dst->u_hostname, src->u_hostname) ||
-	    URL_COPYSTR(dst->u_port, src->u_port) ||
-	    URL_COPYSTR(dst->u_requri, src->u_requri) ||
-	    URL_COPYSTR(dst->u_path, src->u_path) ||
-	    URL_COPYSTR(dst->u_query, src->u_query) ||
-	    URL_COPYSTR(dst->u_fragment, src->u_fragment)) {
-		nni_url_free(dst);
-		return (NNG_ENOMEM);
+	dst->u_path = dst->u_buffer + (src->u_path - src->u_buffer);
+
+	if (src->u_userinfo != NULL) {
+		dst->u_userinfo =
+		    dst->u_buffer + (src->u_userinfo - src->u_buffer);
 	}
-	*dstp = dst;
-	return (0);
+	if (src->u_query != NULL) {
+		dst->u_query = dst->u_buffer + (src->u_query - src->u_buffer);
+	}
+	if (src->u_fragment != NULL) {
+		dst->u_fragment =
+		    dst->u_buffer + (src->u_fragment - src->u_buffer);
+	}
+	dst->u_scheme = src->u_scheme;
+	dst->u_port   = src->u_port;
+	return (NNG_OK);
 }
 
 #undef URL_COPYSTR
+
+nng_err
+nng_url_clone(nng_url **dstp, const nng_url *src)
+{
+	nng_url *dst;
+	nng_err  rv;
+	if ((dst = NNI_ALLOC_STRUCT(dst)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if ((rv = nni_url_clone_inline(dst, src)) != NNG_OK) {
+		NNI_FREE_STRUCT(dst);
+		return (rv);
+	}
+	*dstp = dst;
+	return (NNG_OK);
+}
+
+nng_err
+nni_url_to_address(nng_sockaddr *sa, const nng_url *url)
+{
+	int             af;
+	nni_aio         aio;
+	const char     *h;
+	nng_err         rv;
+	nni_resolv_item ri;
+
+	if (strchr(url->u_scheme, '4') != NULL) {
+		af = NNG_AF_INET;
+	} else if (strchr(url->u_scheme, '6') != NULL) {
+		af = NNG_AF_INET6;
+	} else {
+		af = NNG_AF_UNSPEC;
+	}
+
+	nni_aio_init(&aio, NULL, NULL);
+
+	h = url->u_hostname;
+	if ((h != NULL) && (strcmp(h, "") == 0)) {
+		h = NULL;
+	}
+
+	memset(&ri, 0, sizeof(ri));
+	ri.ri_family  = af;
+	ri.ri_passive = true;
+	ri.ri_host    = h;
+	ri.ri_port    = (uint16_t) url->u_port;
+	ri.ri_sa      = sa;
+	nni_resolv(&ri, &aio);
+	nni_aio_wait(&aio);
+	rv = nni_aio_result(&aio);
+	nni_aio_fini(&aio);
+	return (rv);
+}
+
+const char *
+nng_url_scheme(const nng_url *url)
+{
+	return (url->u_scheme);
+}
+
+uint32_t
+nng_url_port(const nng_url *url)
+{
+	return (url->u_port);
+}
+
+void
+nng_url_resolve_port(nng_url *url, uint32_t port)
+{
+	if (url->u_port == 0) {
+		url->u_port = port;
+	}
+}
+
+const char *
+nng_url_hostname(const nng_url *url)
+{
+	return (url->u_hostname);
+}
+
+const char *
+nng_url_path(const nng_url *url)
+{
+	return (url->u_path);
+}
+
+const char *
+nng_url_query(const nng_url *url)
+{
+	return (url->u_query);
+}
+
+const char *
+nng_url_userinfo(const nng_url *url)
+{
+	return (url->u_userinfo);
+}
+
+const char *
+nng_url_fragment(const nng_url *url)
+{
+	return (url->u_fragment);
+}

@@ -62,6 +62,21 @@ The \code{conn} object passed to callbacks has these methods:
 }
 }
 
+\section{HTTP Limits}{
+
+
+Values longer than the following are truncated without error: 31 bytes for the
+HTTP method, 1023 bytes for a handler \code{path}, and for headers, 127 bytes for
+'Content-Type', 23 bytes for 'Content-Length' and 259 bytes for a request
+'Host'. Two handlers which are the same after truncation conflict, causing
+\code{\link[=http_server]{http_server()}} to error. For a longer URI, use \code{prefix = TRUE} to match a
+parent path.
+
+Request headers which are repeated are combined in order as a single value,
+separated by \code{", "}. The exceptions are 'Content-Type', 'Content-Length' and
+'Host', which take the last value received. 'Host' always comes first.
+}
+
 \examples{
 # NDJSON streaming endpoint
 h <- handler_stream("/stream", function(conn, req) {

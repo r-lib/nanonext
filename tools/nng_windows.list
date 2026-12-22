@@ -18,3 +18,4 @@ $(NNG)/platform/windows/win_tcpdial.o
 $(NNG)/platform/windows/win_tcplisten.o
 $(NNG)/platform/windows/win_thread.o
 $(NNG)/platform/windows/win_udp.o
+$(NNG)/platform/windows/win_unix.o

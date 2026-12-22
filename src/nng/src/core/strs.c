@@ -14,12 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/nng_impl.h"
+#include "defs.h"
+#include "strs.h"
 
 char *
 nni_strdup(const char *src)
 {
-	char * dst;
+	char  *dst;
 	size_t len = strlen(src) + 1;
 
 	if ((dst = nni_alloc(len)) != NULL) {
@@ -146,7 +147,7 @@ nni_asprintf(char **sp, const char *fmt, ...)
 {
 	va_list ap;
 	size_t  len;
-	char *  s;
+	char   *s;
 
 	if (fmt == NULL) {
 		return (NNG_EINTERNAL);

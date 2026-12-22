@@ -51,6 +51,115 @@ static void nano_atfork_child(void) {
 }
 #endif
 
+nano_lib_state_t nano_lib_state = NANO_LIB_UNINIT;
+
+typedef struct nano_lib_ref_s {
+  int own_config;
+  int holds_ref;
+} nano_lib_ref;
+
+static nano_lib_ref nano_lib = {0, 0};
+
+static int nano_lib_acquire(nano_lib_ref *lib) {
+
+  nng_init_params params;
+  memset(&params, 0, sizeof(params));
+  params.max_task_threads = 4;
+
+  int xc = nng_init(&params);
+  if (xc == 0) {
+    lib->own_config = 1;
+    lib->holds_ref = 1;
+    return 0;
+  }
+  if (xc != NNG_EBUSY)
+    return xc;
+  if ((xc = nng_init(NULL)))
+    return xc;
+  lib->own_config = 0;
+  lib->holds_ref = 1;
+  return 0;
+
+}
+
+static void nano_lib_release(nano_lib_ref *lib) {
+
+  if (lib->holds_ref) {
+    lib->holds_ref = 0;
+    nng_fini();
+  }
+
+}
+
+SEXP rnng_fini_priors(void) {
+
+  if (nano_lib_state != NANO_LIB_READY)
+    return R_NilValue;
+
+  nano_lib_state = NANO_LIB_CLOSING;
+  nano_thread_shutdown();
+  nano_list_do(SHUTDOWN, NULL);
+  return R_NilValue;
+
+}
+
+SEXP rnng_fini(void) {
+
+  if (nano_lib_state == NANO_LIB_READY)
+    rnng_fini_priors();
+
+  if (nano_lib_state != NANO_LIB_CLOSING)
+    return R_NilValue;
+
+  nano_lib_release(&nano_lib);
+  nano_lib_state = NANO_LIB_FINALIZED;
+  return R_NilValue;
+
+}
+
+static int nano_lib_load(nano_lib_ref *lib, const int fail) {
+
+  int xc;
+  if ((xc = nano_lib_acquire(lib)))
+    return xc;
+  if ((xc = fail ? NNG_ENOMEM : nano_list_do(INIT, NULL)))
+    nano_lib_release(lib);
+  return xc;
+
+}
+
+SEXP nano_lib_harness(const int mode) {
+
+  nano_lib_ref lib = {0, 0};
+  int xc = 0, held = 0;
+
+  switch (mode) {
+  case 1:
+    if ((xc = nano_lib_acquire(&lib)) == 0) {
+      held = lib.holds_ref;
+      nano_lib_release(&lib);
+    }
+    break;
+  case 2:
+    xc = nano_lib_load(&lib, 1);
+    held = lib.holds_ref;
+    nano_lib_release(&lib);
+    break;
+  }
+
+  SEXP out = Rf_allocVector(INTSXP, 7);
+  int *op = INTEGER(out);
+  op[0] = (int) nano_lib_state;
+  op[1] = nano_lib.own_config;
+  op[2] = nano_lib.holds_ref;
+  op[3] = xc;
+  op[4] = lib.own_config;
+  op[5] = held;
+  op[6] = lib.holds_ref;
+  return out;
+
+}
+
 static void RegisterSymbols(void) {
   nano_AioSymbol = Rf_install("aio");
   nano_ConnSymbol = Rf_install("conn");
@@ -184,6 +293,7 @@ static const R_CallMethodDef callMethods[] = {
   {"rnng_strerror", (DL_FUNC) &rnng_strerror, 1},
   {"rnng_subscribe", (DL_FUNC) &rnng_subscribe, 3},
   {"rnng_suspend_interrupts", (DL_FUNC) &rnng_suspend_interrupts, 1},
+  {"rnng_test_hook", (DL_FUNC) &rnng_test_hook, 3},
   {"rnng_tls_config", (DL_FUNC) &rnng_tls_config, 4},
   {"rnng_traverse_precious", (DL_FUNC) &rnng_traverse_precious, 0},
   {"rnng_unresolved", (DL_FUNC) &rnng_unresolved, 1},
@@ -199,13 +309,15 @@ static const R_CallMethodDef callMethods[] = {
 };
 
 void attribute_visible R_init_nanonext(DllInfo* dll) {
-  nng_init_set_parameter(NNG_INIT_MAX_TASK_THREADS, 4);
   RegisterSymbols();
   PreserveObjects();
-  nano_list_do(INIT, NULL);
   R_registerRoutines(dll, NULL, callMethods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
   R_forceSymbols(dll, TRUE);
+  const int xc = nano_lib_load(&nano_lib, 0);
+  if (xc)
+    Rf_error("NNG library initialization failed with code %d", xc);
+  nano_lib_state = NANO_LIB_READY;
 #ifndef _WIN32
   pthread_atfork(NULL, NULL, nano_atfork_child);
 #endif

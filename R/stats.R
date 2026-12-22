@@ -23,7 +23,8 @@
 #' The following stats may be requested for a Socket:
 #' \itemize{
 #'   \item 'id' - numeric id of the socket.
-#'   \item 'name' - character socket name.
+#'   \item 'name' - character socket name. Deprecated: this will be removed in a
+#'   future major release. Keep track of names in R instead.
 #'   \item 'protocol' - character protocol type e.g. 'bus'.
 #'   \item 'pipes' - numeric number of pipes (active connections).
 #'   \item 'dialers' - numeric number of listeners attached to the socket.
@@ -34,7 +35,7 @@
 #' \itemize{
 #'   \item 'id' - numeric id of the listener / dialer.
 #'   \item 'socket' - numeric id of the socket of the listener / dialer.
-#'   \item 'url' - character URL address.
+#'   \item 'url' - character URL address, as for the 'url' option (see [opt()]).
 #'   \item 'pipes' - numeric number of pipes (active connections).
 #' }
 #'

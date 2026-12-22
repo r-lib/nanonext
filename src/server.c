@@ -46,6 +46,14 @@
   (sc) = (nano_stream_conn *) conn_; \
 } while (0)
 
+static int nano_strcaseeq(const char *a, const char *b) {
+  for (; *a && *b; a++, b++) {
+    if (tolower((unsigned char) *a) != tolower((unsigned char) *b))
+      return 0;
+  }
+  return *a == *b;
+}
+
 static inline void prot_add(SEXP prot, SEXP obj) {
   SETCDR(prot, Rf_cons(obj, CDR(prot)));
 }
@@ -71,7 +79,9 @@ static SEXP get_list_element(SEXP list, const char *name) {
   return R_NilValue;
 }
 
-static void http_handler_cb(nng_aio *);
+size_t nano_test_write_cap = 0;
+
+static void http_handler_cb(nng_http *, void *, nng_aio *);
 static void http_invoke_callback(void *);
 static int http_request_unlink(nano_http_request *);
 static void http_cancel_pending_requests(nano_http_server *);
@@ -86,9 +96,9 @@ static void conn_invoke_onclose(void *);
 static void http_server_finalizer(SEXP);
 static void http_server_stop(nano_http_server *);
 static void http_server_cleanup(void *);
-static SEXP make_request_list(nng_http_req *);
+static SEXP make_request_list(nng_http *);
 // HTTP streaming functions
-static void stream_handler_cb(nng_aio *);
+static void stream_handler_cb(nng_http *, void *, nng_aio *);
 static void stream_invoke_onrequest(void *);
 static int stream_write_headers(nano_stream_conn *);
 static int stream_write_chunk(nano_stream_conn *, const unsigned char *, size_t);
@@ -96,17 +106,12 @@ static int stream_write_terminator(nano_stream_conn *);
 
 // On NNG threads --------------------------------------------------------------
 
-static void http_handler_cb(nng_aio *aio) {
+// the handler aio is finished exactly once: by the R callback, or by the
+// server stopping while the request is pending (srv->mtx orders the two)
+static void http_handler_cb(nng_http *conn, void *arg, nng_aio *aio) {
 
-  nng_http_req *req = nng_aio_get_input(aio, 0);
-  nng_http_handler *h = nng_aio_get_input(aio, 1);
-  nano_http_handler_info *info = nng_http_handler_get_data(h);
+  nano_http_handler_info *info = (nano_http_handler_info *) arg;
   nano_http_server *srv = info->server;
-
-  if (srv->state == SERVER_STOPPED) {
-    nng_aio_finish(aio, NNG_ECANCELED);
-    return;
-  }
 
   nano_http_request *r = calloc(1, sizeof(nano_http_request));
   if (r == NULL) {
@@ -114,11 +119,17 @@ static void http_handler_cb(nng_aio *aio) {
     return;
   }
   r->aio = aio;
-  r->req = req;
+  r->conn = conn;
   r->callback = info->callback;
   r->server = srv;
 
   nng_mtx_lock(srv->mtx);
+  if (srv->state == SERVER_STOPPED) {
+    nng_mtx_unlock(srv->mtx);
+    free(r);
+    nng_aio_finish(aio, NNG_ECANCELED);
+    return;
+  }
   DL_PREPEND(srv->pending_reqs, r);
   nng_mtx_unlock(srv->mtx);
 
@@ -138,24 +149,28 @@ static int http_request_unlink(nano_http_request *r) {
 
 }
 
+// called under srv->mtx
 static void http_cancel_pending_requests(nano_http_server *srv) {
 
-  nng_mtx_lock(srv->mtx);
   nano_http_request *r = srv->pending_reqs;
   while (r != NULL) {
     r->cancelled = 1;
     nng_aio_finish(r->aio, NNG_ECANCELED);
     r = r->next;
   }
-  nng_mtx_unlock(srv->mtx);
 
 }
 
-
+// pending handler aios must be finished before the NNG server stops: stopping
+// closes their connections, after which an aio may already have been freed.
+// WebSocket listeners hold server starts and must close first, otherwise NNG
+// stops its accept aio on a still-open server and the accept loop spins.
 static void http_server_stop(nano_http_server *srv) {
 
-  nng_http_server_stop(srv->server);
+  nng_mtx_lock(srv->mtx);
+  srv->state = SERVER_STOPPED;
   http_cancel_pending_requests(srv);
+  nng_mtx_unlock(srv->mtx);
 
   for (int i = 0; i < srv->handler_count; i++) {
     if (srv->handlers[i].listener != NULL) {
@@ -183,6 +198,8 @@ static void http_server_stop(nano_http_server *srv) {
     }
   }
 
+  nng_http_server_stop(srv->server);
+
 }
 
 // On R main thread ------------------------------------------------------------
@@ -190,50 +207,35 @@ static void http_server_stop(nano_http_server *srv) {
 static SEXP make_ws_request_list(nng_stream *stream) {
 
   const char *names[] = {"uri", "headers", ""};
-  SEXP request;
+  SEXP request, headers, hdr_names;
+  const char *str;
+  bool more;
   PROTECT(request = Rf_mkNamed(VECSXP, names));
 
-  char *uri_str = NULL;
-  if (nng_stream_get_string(stream, NNG_OPT_WS_REQUEST_URI, &uri_str) == 0) {
-    SET_VECTOR_ELT(request, 0, Rf_mkString(uri_str));
-    nng_strfree(uri_str);
+  if (nng_stream_get_string(stream, NNG_OPT_WS_REQUEST_URI, &str) == 0)
+    SET_VECTOR_ELT(request, 0, Rf_mkString(str));
+
+  int count = 0;
+  if (nng_stream_get_bool(stream, NNG_OPT_WS_HEADER_RESET, &more) == 0) {
+    while (nng_stream_get_bool(stream, NNG_OPT_WS_HEADER_NEXT, &more) == 0 && more)
+      count++;
   }
 
-  char *headers_str = NULL;
-  if (nng_stream_get_string(stream, NNG_OPT_WS_REQUEST_HEADERS, &headers_str) == 0) {
+  headers = Rf_allocVector(STRSXP, count);
+  SET_VECTOR_ELT(request, 1, headers);
+  hdr_names = Rf_allocVector(STRSXP, count);
+  Rf_namesgets(headers, hdr_names);
 
-    int count = 0;
-    for (const char *p = headers_str; *p != '\0'; ) {
-      const char *eol = strstr(p, "\r\n");
-      if (eol == NULL) break;
-      if (eol > p) count++;
-      p = eol + 2;
+  // the key and value are borrowed until the iterator advances
+  int i = 0;
+  if (count && nng_stream_get_bool(stream, NNG_OPT_WS_HEADER_RESET, &more) == 0) {
+    while (i < count && nng_stream_get_bool(stream, NNG_OPT_WS_HEADER_NEXT, &more) == 0 && more) {
+      if (nng_stream_get_string(stream, NNG_OPT_WS_HEADER_KEY, &str) == 0)
+        SET_STRING_ELT(hdr_names, i, Rf_mkChar(str));
+      if (nng_stream_get_string(stream, NNG_OPT_WS_HEADER_VALUE, &str) == 0)
+        SET_STRING_ELT(headers, i, Rf_mkChar(str));
+      i++;
     }
-
-    SEXP headers = Rf_allocVector(STRSXP, count);
-    SET_VECTOR_ELT(request, 1, headers);
-    SEXP hdr_names = Rf_allocVector(STRSXP, count);
-    Rf_namesgets(headers, hdr_names);
-
-    int i = 0;
-    for (const char *p = headers_str; *p != '\0' && i < count; ) {
-      const char *eol = strstr(p, "\r\n");
-      if (eol == NULL) break;
-      if (eol > p) {
-        const char *sep = strstr(p, ": ");
-        if (sep != NULL && sep < eol) {
-          SET_STRING_ELT(hdr_names, i, Rf_mkCharLen(p, (int) (sep - p)));
-          SET_STRING_ELT(headers, i, Rf_mkCharLen(sep + 2, (int) (eol - sep - 2)));
-        } else {
-          SET_STRING_ELT(hdr_names, i, Rf_mkCharLen(p, (int) (eol - p)));
-          SET_STRING_ELT(headers, i, Rf_mkChar(""));
-        }
-        i++;
-      }
-      p = eol + 2;
-    }
-
-    nng_strfree(headers_str);
   }
 
   UNPROTECT(1);
@@ -241,40 +243,137 @@ static SEXP make_ws_request_list(nng_stream *stream) {
 
 }
 
-static SEXP make_request_list(nng_http_req *req) {
+static SEXP make_request_vector(const char *method, const char *uri, const char **hnames,
+                                const char **hvalues, const int count, const void *body,
+                                const size_t body_len) {
 
   const char *names[] = {"method", "uri", "headers", "body", ""};
-  SEXP request, headers, hdr_names, body;
+  SEXP request, headers, hdr_names, rbody;
   PROTECT(request = Rf_mkNamed(VECSXP, names));
-  SET_VECTOR_ELT(request, 0, Rf_mkString(nng_http_req_get_method(req)));
-  SET_VECTOR_ELT(request, 1, Rf_mkString(nng_http_req_get_uri(req)));
+  SET_VECTOR_ELT(request, 0, Rf_mkString(method));
+  SET_VECTOR_ELT(request, 1, Rf_mkString(uri));
 
-  int header_count = 0;
-  for (nano_http_header_s *hdr = nano_http_header_first(req); hdr != NULL;
-       hdr = nano_http_header_next(req, hdr))
-    header_count++;
-
-  headers = Rf_allocVector(STRSXP, header_count);
+  headers = Rf_allocVector(STRSXP, count);
   SET_VECTOR_ELT(request, 2, headers);
-  hdr_names = Rf_allocVector(STRSXP, header_count);
+  hdr_names = Rf_allocVector(STRSXP, count);
   Rf_namesgets(headers, hdr_names);
-  int i = 0;
-  for (nano_http_header_s *hdr = nano_http_header_first(req); hdr != NULL;
-       hdr = nano_http_header_next(req, hdr), i++) {
-    SET_STRING_ELT(headers, i, Rf_mkChar(hdr->value));
-    SET_STRING_ELT(hdr_names, i, Rf_mkChar(hdr->name));
+  for (int i = 0; i < count; i++) {
+    SET_STRING_ELT(headers, i, Rf_mkChar(hvalues[i]));
+    SET_STRING_ELT(hdr_names, i, Rf_mkChar(hnames[i]));
   }
 
-  void *body_data;
-  size_t body_len;
-  nng_http_req_get_data(req, &body_data, &body_len);
-  body = Rf_allocVector(RAWSXP, body_len);
-  SET_VECTOR_ELT(request, 3, body);
+  rbody = Rf_allocVector(RAWSXP, body_len);
+  SET_VECTOR_ELT(request, 3, rbody);
   if (body_len)
-    memcpy(NANO_DATAPTR(body), body_data, body_len);
+    memcpy(NANO_DATAPTR(rbody), body, body_len);
 
   UNPROTECT(1);
   return request;
+
+}
+
+static int count_request_headers(nng_http *conn) {
+
+  const char *key, *val;
+  void *ptr = NULL;
+  int count = 0;
+  while (nng_http_next_header(conn, &key, &val, &ptr))
+    count++;
+  return count;
+
+}
+
+static SEXP make_request_list(nng_http *conn) {
+
+  void *body;
+  size_t body_len;
+  nng_http_get_body(conn, &body, &body_len);
+  const int count = count_request_headers(conn);
+
+  SEXP request = PROTECT(make_request_vector(nng_http_get_method(conn), nng_http_get_uri(conn),
+                                             NULL, NULL, 0, body, body_len));
+  SEXP headers, hdr_names;
+  headers = Rf_allocVector(STRSXP, count);
+  SET_VECTOR_ELT(request, 2, headers);
+  hdr_names = Rf_allocVector(STRSXP, count);
+  Rf_namesgets(headers, hdr_names);
+
+  const char *key, *val;
+  void *ptr = NULL;
+  int i = 0;
+  while (i < count && nng_http_next_header(conn, &key, &val, &ptr)) {
+    SET_STRING_ELT(headers, i, Rf_mkChar(val));
+    SET_STRING_ELT(hdr_names, i, Rf_mkChar(key));
+    i++;
+  }
+
+  UNPROTECT(1);
+  return request;
+
+}
+
+static void http_snapshot_free(nano_http_snapshot *snap) {
+
+  if (snap == NULL) return;
+  free(snap->method);
+  free(snap->uri);
+  for (int i = 0; i < snap->count; i++) {
+    free(snap->names[i]);
+    free(snap->values[i]);
+  }
+  free(snap->names);
+  free(snap->values);
+  free(snap->body);
+  free(snap);
+
+}
+
+// the request belongs to the HTTP connection, which is invalid once hijacked:
+// copy everything the R callback later needs while it is still valid
+static nano_http_snapshot *http_snapshot(nng_http *conn) {
+
+  nano_http_snapshot *snap = calloc(1, sizeof(nano_http_snapshot));
+  if (snap == NULL)
+    return NULL;
+
+  const int count = count_request_headers(conn);
+  void *body;
+  size_t body_len;
+  nng_http_get_body(conn, &body, &body_len);
+
+  if ((snap->method = strdup(nng_http_get_method(conn))) == NULL ||
+      (snap->uri = strdup(nng_http_get_uri(conn))) == NULL ||
+      (snap->names = calloc((size_t) count + 1, sizeof(char *))) == NULL ||
+      (snap->values = calloc((size_t) count + 1, sizeof(char *))) == NULL ||
+      (body_len && (snap->body = malloc(body_len)) == NULL))
+    goto fail;
+
+  const char *key, *val;
+  void *ptr = NULL;
+  while (snap->count < count && nng_http_next_header(conn, &key, &val, &ptr)) {
+    if ((snap->names[snap->count] = strdup(key)) == NULL ||
+        (snap->values[snap->count] = strdup(val)) == NULL) {
+      free(snap->names[snap->count]);
+      goto fail;
+    }
+    snap->count++;
+  }
+  if (body_len)
+    memcpy(snap->body, body, body_len);
+  snap->blen = body_len;
+  return snap;
+
+  fail:
+  http_snapshot_free(snap);
+  return NULL;
+
+}
+
+static SEXP make_snapshot_list(nano_http_snapshot *snap) {
+
+  return make_request_vector(snap->method, snap->uri, (const char **) snap->names,
+                             (const char **) snap->values, snap->count, snap->body,
+                             snap->blen);
 
 }
 
@@ -305,7 +404,8 @@ static void http_server_cleanup(void *arg) {
         nng_aio_free(ws->recv_aio);
       } else {
         nano_stream_conn *sc = (nano_stream_conn *) conn;
-        nng_http_req_free(sc->req);
+        nng_stream_free(sc->stream);
+        http_snapshot_free(sc->req);
         for (int j = 0; j < sc->resp_header_count; j++) {
           free(sc->resp_header_names[j]);
           free(sc->resp_header_values[j]);
@@ -332,16 +432,15 @@ static void http_server_cleanup(void *arg) {
 static void http_server_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_http_server *srv = (nano_http_server *) NANO_PTR(xptr);
 
   // on_close callbacks scheduled here outlive the server object
   srv->node = nano_PreserveObject(srv->prot);
   R_ClearExternalPtr(xptr);
 
-  if (srv->state == SERVER_STARTED) {
-    srv->state = SERVER_STOPPED;
+  if (srv->state == SERVER_STARTED)
     http_server_stop(srv);
-  }
 
   // Schedule deferred cleanup - runs after all pending later2 callbacks due to FIFO ordering
   later2(http_server_cleanup, srv);
@@ -358,24 +457,25 @@ static void http_invoke_callback(void *arg) {
     return;
   }
 
+  nng_http *conn = r->conn;
   SEXP req_list, call;
-  PROTECT(req_list = make_request_list(r->req));
+  PROTECT(req_list = make_request_list(conn));
   PROTECT(call = Rf_lang2(r->callback, req_list));
   int err;
   SEXP result = R_tryEvalSilent(call, R_GlobalEnv, &err);
   UNPROTECT(2);
 
-  nng_http_res *res = NULL;
   if (err) {
-    nng_http_res_alloc_error(&res, 500);
+    nng_http_set_status(conn, NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL);
+    nng_http_server_error(r->server->server, conn);
   } else {
     PROTECT(result);
-    nng_http_res_alloc(&res);
 
     SEXP status_elem = get_list_element(result, "status");
     int status_code = TYPEOF(status_elem) == INTSXP ? NANO_INTEGER(status_elem) : 200;
-    nng_http_res_set_status(res, (uint16_t) status_code);
+    nng_http_set_status(conn, (nng_http_status) status_code, NULL);
 
+    int has_ctype = 0;
     SEXP res_headers = get_list_element(result, "headers");
     if (TYPEOF(res_headers) == STRSXP) {
       PROTECT(res_headers);
@@ -384,7 +484,9 @@ static void http_invoke_callback(void *arg) {
         const SEXP *hdr_nm_p = STRING_PTR_RO(hdr_nm);
         const SEXP *res_headers_p = STRING_PTR_RO(res_headers);
         for (int i = 0; i < XLENGTH(res_headers); i++) {
-          nng_http_res_set_header(res, CHAR(hdr_nm_p[i]), CHAR(res_headers_p[i]));
+          const char *name = CHAR(hdr_nm_p[i]);
+          has_ctype |= nano_strcaseeq(name, "Content-Type");
+          nng_http_set_header(conn, name, CHAR(res_headers_p[i]));
         }
       }
       UNPROTECT(1);
@@ -393,14 +495,14 @@ static void http_invoke_callback(void *arg) {
     SEXP res_body = get_list_element(result, "body");
     switch (TYPEOF(res_body)) {
     case RAWSXP:
-      nng_http_res_copy_data(res, NANO_DATAPTR(res_body), XLENGTH(res_body));
+      nng_http_copy_body(conn, NANO_DATAPTR(res_body), XLENGTH(res_body));
       break;
     case STRSXP:
       if (XLENGTH(res_body) > 0) {
         const char *str = CHAR(STRING_ELT(res_body, 0));
-        nng_http_res_copy_data(res, str, strlen(str));
-        if (nng_http_res_get_header(res, "Content-Type") == NULL)
-          nng_http_res_set_header(res, "Content-Type", "text/plain; charset=utf-8");
+        nng_http_copy_body(conn, str, strlen(str));
+        if (!has_ctype)
+          nng_http_set_header(conn, "Content-Type", "text/plain; charset=utf-8");
       }
       break;
     default:
@@ -410,7 +512,6 @@ static void http_invoke_callback(void *arg) {
     UNPROTECT(1);
   }
 
-  nng_aio_set_output(r->aio, 0, res);
   nng_aio_finish(r->aio, 0);
   free(r);
 
@@ -461,9 +562,13 @@ static void ws_accept_cb(void *arg) {
   }
 
   next:
-  if (srv->state != SERVER_STOPPED) {
+  if (xc == NNG_ESTOPPED || xc == NNG_ECLOSED)
+    return;
+  nng_mtx_lock(srv->mtx);
+  const int stopped = srv->state == SERVER_STOPPED;
+  nng_mtx_unlock(srv->mtx);
+  if (!stopped)
     nng_stream_listener_accept(info->listener, info->accept_aio);
-  }
 
 }
 
@@ -495,7 +600,7 @@ static int conn_close_locked(nano_conn *conn) {
     nng_stream_close(ws->stream);
   } else {
     nano_stream_conn *sc = (nano_stream_conn *) conn;
-    nng_http_conn_close(sc->http);
+    nng_stream_close(sc->stream);
   }
   return 1;
 
@@ -568,7 +673,8 @@ static void conn_cleanup(nano_conn *conn) {
     nng_aio_free(ws->recv_aio);
   } else {
     nano_stream_conn *sc = (nano_stream_conn *) conn;
-    nng_http_req_free(sc->req);
+    nng_stream_free(sc->stream);
+    http_snapshot_free(sc->req);
     for (int i = 0; i < sc->resp_header_count; i++) {
       free(sc->resp_header_names[i]);
       free(sc->resp_header_values[i]);
@@ -740,11 +846,9 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
         if ((xc = nng_http_handler_alloc(&srv->handlers[i].handler, path, http_handler_cb)))
           goto fail;
 
-        if ((xc = nng_http_handler_set_method(srv->handlers[i].handler, method)))
-          goto fail;
-
-        if (tree && (xc = nng_http_handler_set_tree(srv->handlers[i].handler)))
-          goto fail;
+        nng_http_handler_set_method(srv->handlers[i].handler, method);
+        if (tree)
+          nng_http_handler_set_tree(srv->handlers[i].handler);
 
         SEXP callback = get_list_element(h, "callback");
         prot_add(prot, callback);
@@ -763,15 +867,22 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
         SEXP textframes_elem = get_list_element(h, "textframes");
         const int textframes = textframes_elem != R_NilValue ? NANO_INTEGER(textframes_elem) : 0;
 
-        const char *scheme = strcmp(up->u_scheme, "https") == 0 ? "wss" : "ws";
-        const size_t ws_url_len = strlen(scheme) + strlen(up->u_hostname) +
-                                  strlen(up->u_port) + strlen(path) + 5;
+        const char *scheme = strcmp(nng_url_scheme(up), "https") == 0 ? "wss" : "ws";
+        const char *host = nng_url_hostname(up);
+        const int ipv6 = strchr(host, ':') != NULL;
+        char port[12];
+        snprintf(port, sizeof(port), "%u", (unsigned) nng_url_port(up));
+        const size_t ws_url_len = strlen(scheme) + strlen(host) + strlen(port) +
+                                  strlen(path) + (ipv6 ? 7 : 5);
         if (ws_url_len > NANO_URL_MAX) {
           xc = NNG_EINVAL;
           goto fail;
         }
         char ws_url[ws_url_len];
-        snprintf(ws_url, ws_url_len, "%s://%s:%s%s", scheme, up->u_hostname, up->u_port, path);
+        if (ipv6)
+          snprintf(ws_url, ws_url_len, "%s://[%s]:%s%s", scheme, host, port, path);
+        else
+          snprintf(ws_url, ws_url_len, "%s://%s:%s%s", scheme, host, port, path);
 
         if ((xc = nng_stream_listener_alloc(&srv->handlers[i].listener, ws_url)) ||
             (xc = nng_stream_listener_set_bool(srv->handlers[i].listener, "ws:msgmode", true)))
@@ -785,9 +896,8 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
           srv->handlers[i].textframes = 1;
         }
 
-        if (srv->tls != NULL) {
-          nng_stream_listener_set_ptr(srv->handlers[i].listener, NNG_OPT_TLS_CONFIG, srv->tls);
-        }
+        if (srv->tls != NULL)
+          nng_stream_listener_set_tls(srv->handlers[i].listener, srv->tls);
 
         SEXP on_message = get_list_element(h, "on_message");
         prot_add(prot, on_message);
@@ -819,8 +929,8 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
         if ((xc = nng_http_handler_alloc_file(&srv->handlers[i].handler, path, file)))
           goto fail;
 
-        if (tree && (xc = nng_http_handler_set_tree(srv->handlers[i].handler)))
-          goto fail;
+        if (tree)
+          nng_http_handler_set_tree(srv->handlers[i].handler);
 
         if ((xc = nng_http_server_add_handler(srv->server, srv->handlers[i].handler)))
           goto fail;
@@ -865,8 +975,8 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
                                                 path, data, size, content_type)))
           goto fail;
 
-        if (tree && (xc = nng_http_handler_set_tree(srv->handlers[i].handler)))
-          goto fail;
+        if (tree)
+          nng_http_handler_set_tree(srv->handlers[i].handler);
 
         if ((xc = nng_http_server_add_handler(srv->server, srv->handlers[i].handler)))
           goto fail;
@@ -882,12 +992,12 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
         const int status_int = NANO_INTEGER(status_elem);
         if ((xc = nng_http_handler_alloc_redirect(&srv->handlers[i].handler,
                                                   path,
-                                                  (uint16_t) status_int,
+                                                  (nng_http_status) status_int,
                                                   location)))
           goto fail;
 
-        if (tree && (xc = nng_http_handler_set_tree(srv->handlers[i].handler)))
-          goto fail;
+        if (tree)
+          nng_http_handler_set_tree(srv->handlers[i].handler);
 
         if ((xc = nng_http_server_add_handler(srv->server, srv->handlers[i].handler)))
           goto fail;
@@ -906,10 +1016,9 @@ SEXP rnng_http_server_create(SEXP url, SEXP handlers, SEXP tls) {
 
         if ((xc = nng_http_handler_alloc(&srv->handlers[i].handler, path, stream_handler_cb)))
           goto fail;
-        if ((xc = nng_http_handler_set_method(srv->handlers[i].handler, method)))
-          goto fail;
-        if (tree && (xc = nng_http_handler_set_tree(srv->handlers[i].handler)))
-          goto fail;
+        nng_http_handler_set_method(srv->handlers[i].handler, method);
+        if (tree)
+          nng_http_handler_set_tree(srv->handlers[i].handler);
 
         srv->handlers[i].callback = on_request;
         prot_add(prot, on_request);
@@ -1011,14 +1120,11 @@ SEXP rnng_http_server_start(SEXP xptr) {
 
   SEXP url = Rf_getAttrib(xptr, nano_UrlSymbol);
   nng_url *up;
+  int port;
   if (nng_url_parse(&up, CHAR(STRING_ELT(url, 0))) == 0) {
-    if (up->u_port != NULL && up->u_port[0] == '0' && up->u_port[1] == '\0') {
-      nng_sockaddr sa;
-      if (nng_http_server_get_addr(srv->server, &sa) == 0 &&
-          (sa.s_family == NNG_AF_INET || sa.s_family == NNG_AF_INET6)) {
-        int port = (int) ntohs(sa.s_family == NNG_AF_INET ? sa.s_in.sa_port : sa.s_in6.sa_port);
-        Rf_setAttrib(xptr, nano_UrlSymbol, nano_url_with_port(up, port));
-      }
+    if (nng_url_port(up) == 0 && nng_http_server_get_port(srv->server, &port) == 0 && port > 0) {
+      nng_url_resolve_port(up, (uint32_t) port);
+      Rf_setAttrib(xptr, nano_UrlSymbol, nano_url_string(up));
     }
     nng_url_free(up);
   }
@@ -1092,28 +1198,45 @@ SEXP rnng_ws_close(SEXP xptr) {
 
 // HTTP Streaming functions ----------------------------------------------------
 
-static void stream_handler_cb(nng_aio *aio) {
+// the handler aio is finished exactly once on every path: after a successful
+// hijack with NNG_OK, so the server drops the detached connection without
+// responding, and otherwise with an error before any ownership transfers
+static void stream_handler_cb(nng_http *http_conn, void *arg, nng_aio *aio) {
 
-  nng_http_req *req = nng_aio_get_input(aio, 0);
-  nng_http_handler *h = nng_aio_get_input(aio, 1);
-  nng_http_conn *http_conn = nng_aio_get_input(aio, 2);
-
-  nano_http_handler_info *info = nng_http_handler_get_data(h);
+  nano_http_handler_info *info = (nano_http_handler_info *) arg;
   nano_http_server *srv = info->server;
+  nng_stream *stream;
+  int xc;
 
-  if (srv->state == SERVER_STOPPED) {
+  nng_mtx_lock(srv->mtx);
+  const int stopped = srv->state == SERVER_STOPPED;
+  nng_mtx_unlock(srv->mtx);
+  if (stopped) {
     nng_aio_finish(aio, NNG_ECANCELED);
     return;
   }
 
-  // Hijack the connection - this means we own it now
-  nng_http_hijack(http_conn);
-
   nano_stream_conn *sc = calloc(1, sizeof(nano_stream_conn));
   if (sc == NULL) {
-    nng_http_conn_close(http_conn);
-    nng_http_req_free(req);
-    nng_aio_finish(aio, 0);
+    nng_aio_finish(aio, NNG_ENOMEM);
+    return;
+  }
+  if ((sc->req = http_snapshot(http_conn)) == NULL) {
+    free(sc);
+    nng_aio_finish(aio, NNG_ENOMEM);
+    return;
+  }
+  if ((xc = nng_aio_alloc(&sc->conn.send_aio, NULL, NULL))) {
+    http_snapshot_free(sc->req);
+    free(sc);
+    nng_aio_finish(aio, xc);
+    return;
+  }
+  if ((xc = nng_http_hijack_stream(http_conn, &stream))) {
+    nng_aio_free(sc->conn.send_aio);
+    http_snapshot_free(sc->req);
+    free(sc);
+    nng_aio_finish(aio, xc);
     return;
   }
 
@@ -1121,18 +1244,8 @@ static void stream_handler_cb(nng_aio *aio) {
   sc->conn.handler = info;
   sc->conn.state = CONN_STATE_OPEN;
   sc->conn.xptr = R_NilValue;
-
-  sc->http = http_conn;
-  sc->req = req;  // Store pointer - valid because we hijacked
+  sc->stream = stream;
   sc->status_code = 200;
-
-  if (nng_aio_alloc(&sc->conn.send_aio, NULL, NULL)) {
-    nng_http_conn_close(http_conn);
-    nng_http_req_free(req);
-    free(sc);
-    nng_aio_finish(aio, 0);
-    return;
-  }
 
   nano_conn *conn = &sc->conn;
   nng_mtx_lock(srv->mtx);
@@ -1141,7 +1254,7 @@ static void stream_handler_cb(nng_aio *aio) {
   nng_mtx_unlock(srv->mtx);
 
   later2(stream_invoke_onrequest, conn);
-  nng_aio_finish(aio, 0);
+  nng_aio_finish(aio, NNG_OK);
 
 }
 
@@ -1167,7 +1280,7 @@ static void stream_invoke_onrequest(void *arg) {
 
   if (info->callback != R_NilValue) {
     SEXP request, call;
-    PROTECT(request = make_request_list(sc->req));
+    PROTECT(request = make_snapshot_list(sc->req));
     PROTECT(call = Rf_lang3(info->callback, conn->xptr, request));
     R_tryEval(call, R_GlobalEnv, NULL);
     UNPROTECT(2);
@@ -1175,32 +1288,85 @@ static void stream_invoke_onrequest(void *arg) {
 
 }
 
-static int stream_write_headers(nano_stream_conn *sc) {
+// a stream send may complete after writing only part of the buffer: resubmit
+// the remainder until all of it is written or the send fails
+static int stream_write_all(nano_stream_conn *sc, const unsigned char *buf, size_t len) {
 
-  nng_http_res *res;
+  nng_aio *aio = sc->conn.send_aio;
   int xc;
 
-  if ((xc = nng_http_res_alloc(&res)))
-    return xc;
-
-  if ((xc = nng_http_res_set_status(res, (uint16_t) sc->status_code)))
-    goto cleanup;
-
-  if ((xc = nng_http_res_set_header(res, "Transfer-Encoding", "chunked")))
-    goto cleanup;
-
-  for (int i = 0; i < sc->resp_header_count; i++) {
-    if ((xc = nng_http_res_set_header(res, sc->resp_header_names[i],
-                                      sc->resp_header_values[i])))
-      goto cleanup;
+  while (len > 0) {
+    nng_iov iov = {
+      .iov_buf = (void *) buf,
+      .iov_len = nano_test_write_cap && len > nano_test_write_cap ? nano_test_write_cap : len
+    };
+    if ((xc = nng_aio_set_iov(aio, 1u, &iov)))
+      return xc;
+    nng_stream_send(sc->stream, aio);
+    nng_aio_wait(aio);
+    if ((xc = nng_aio_result(aio)))
+      return xc;
+    const size_t n = nng_aio_count(aio);
+    if (n == 0)
+      return NNG_ECLOSED;
+    buf += n;
+    len -= n;
   }
 
-  nng_http_conn_write_res(sc->http, res, sc->conn.send_aio);
-  nng_aio_wait(sc->conn.send_aio);
-  xc = nng_aio_result(sc->conn.send_aio);
+  return 0;
 
-cleanup:
-  nng_http_res_free(res);
+}
+
+// the response line uses nanonext's own reason phrases, as the detached
+// connection can no longer supply NNG's; a later header replaces an earlier
+// one of the same name in place, as NNG 1 response headers did
+static int stream_write_headers(nano_stream_conn *sc) {
+
+  const int n = sc->resp_header_count + 1;
+  const char **names = malloc((size_t) n * sizeof(char *));
+  const char **values = malloc((size_t) n * sizeof(char *));
+  if (names == NULL || values == NULL) {
+    free(names);
+    free(values);
+    return NNG_ENOMEM;
+  }
+
+  int count = 1;
+  names[0] = "Transfer-Encoding";
+  values[0] = "chunked";
+  for (int i = 0; i < sc->resp_header_count; i++) {
+    int j;
+    for (j = 0; j < count; j++) {
+      if (nano_strcaseeq(names[j], sc->resp_header_names[i]))
+        break;
+    }
+    if (j == count) {
+      names[count] = sc->resp_header_names[i];
+      count++;
+    }
+    values[j] = sc->resp_header_values[i];
+  }
+
+  const char *reason = nano_http_reason(sc->status_code);
+  size_t len = (size_t) snprintf(NULL, 0, "HTTP/1.1 %d %s\r\n", sc->status_code, reason) + 2;
+  for (int i = 0; i < count; i++)
+    len += strlen(names[i]) + strlen(values[i]) + 4;
+
+  char *buf = malloc(len + 1);
+  if (buf == NULL) {
+    free(names);
+    free(values);
+    return NNG_ENOMEM;
+  }
+  size_t pos = (size_t) snprintf(buf, len + 1, "HTTP/1.1 %d %s\r\n", sc->status_code, reason);
+  for (int i = 0; i < count; i++)
+    pos += (size_t) snprintf(buf + pos, len + 1 - pos, "%s: %s\r\n", names[i], values[i]);
+  memcpy(buf + pos, "\r\n", 2);
+
+  const int xc = stream_write_all(sc, (const unsigned char *) buf, len);
+  free(buf);
+  free(names);
+  free(values);
   return xc;
 
 }
@@ -1222,20 +1388,7 @@ static int stream_write_chunk(nano_stream_conn *sc, const unsigned char *data,
     memcpy(chunk + header_len, data, len);
   memcpy(chunk + header_len + len, "\r\n", 2);
 
-  nng_iov iov = {
-    .iov_buf = chunk,
-    .iov_len = chunk_len
-  };
-  int xc;
-  if ((xc = nng_aio_set_iov(sc->conn.send_aio, 1, &iov))) {
-    free(chunk);
-    return xc;
-  }
-
-  nng_http_conn_write_all(sc->http, sc->conn.send_aio);
-  nng_aio_wait(sc->conn.send_aio);
-  xc = nng_aio_result(sc->conn.send_aio);
-
+  const int xc = stream_write_all(sc, chunk, chunk_len);
   free(chunk);
   return xc;
 
@@ -1243,19 +1396,8 @@ static int stream_write_chunk(nano_stream_conn *sc, const unsigned char *data,
 
 static int stream_write_terminator(nano_stream_conn *sc) {
 
-  static const char terminator[] = "0\r\n\r\n";
-
-  nng_iov iov = {
-    .iov_buf = (void *) terminator,
-    .iov_len = 5
-  };
-  int xc;
-  if ((xc = nng_aio_set_iov(sc->conn.send_aio, 1, &iov)))
-    return xc;
-
-  nng_http_conn_write_all(sc->http, sc->conn.send_aio);
-  nng_aio_wait(sc->conn.send_aio);
-  return nng_aio_result(sc->conn.send_aio);
+  static const unsigned char terminator[] = "0\r\n\r\n";
+  return stream_write_all(sc, terminator, 5);
 
 }
 
@@ -1360,10 +1502,8 @@ SEXP rnng_http_server_stop(SEXP xptr) {
   if (srv->state == SERVER_STOPPED)
     return nano_success;
 
-  if (srv->state == SERVER_STARTED) {
-    srv->state = SERVER_STOPPED;
+  if (srv->state == SERVER_STARTED)
     http_server_stop(srv);
-  }
 
   Rf_setAttrib(xptr, nano_StateSymbol, Rf_mkString("stopped"));
   return nano_success;

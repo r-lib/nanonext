@@ -44,13 +44,13 @@ SEXP rnng_ctx_open(SEXP socket) {
   if (NANO_PTR_CHECK(socket, nano_SocketSymbol))
     Rf_error("`socket` is not a valid Socket");
 
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
+  nng_socket sock = NANO_SOCKET(socket);
   SEXP context;
   int xc;
   nng_ctx *ctx = malloc(sizeof(nng_ctx));
   NANO_ENSURE_ALLOC(ctx);
 
-  if ((xc = nng_ctx_open(ctx, *sock)))
+  if ((xc = nng_ctx_open(ctx, sock)))
     goto fail;
 
   PROTECT(context = R_MakeExternalPtr(ctx, nano_ContextSymbol, NANO_PROT(socket)));
@@ -60,7 +60,7 @@ SEXP rnng_ctx_open(SEXP socket) {
   Rf_setAttrib(context, nano_IdSymbol, Rf_ScalarInteger(nng_ctx_id(*ctx)));
   Rf_setAttrib(context, nano_StateSymbol, Rf_mkString("opened"));
   Rf_setAttrib(context, nano_ProtocolSymbol, Rf_getAttrib(socket, nano_ProtocolSymbol));
-  Rf_setAttrib(context, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(context, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(sock)));
 
   UNPROTECT(1);
   return context;
@@ -77,13 +77,12 @@ SEXP rnng_ctx_create(SEXP socket) {
   if (NANO_PTR_CHECK(socket, nano_SocketSymbol))
     Rf_error("`socket` is not a valid Socket");
 
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
   SEXP context;
   int xc;
   nng_ctx *ctx = malloc(sizeof(nng_ctx));
   NANO_ENSURE_ALLOC(ctx);
 
-  if ((xc = nng_ctx_open(ctx, *sock)))
+  if ((xc = nng_ctx_open(ctx, NANO_SOCKET(socket))))
     goto fail;
 
   PROTECT(context = R_MakeExternalPtr(ctx, nano_ContextSymbol, NANO_PROT(socket)));
@@ -127,7 +126,7 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   const int failmode = nano_fail_mode(fail);
 
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
+  nng_socket sock = NANO_SOCKET(socket);
   const int start = NANO_INTEGER(autostart);
   const char *ur = CHAR(STRING_ELT(url, 0));
 
@@ -141,14 +140,14 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   if (sec) {
     cfg = (nng_tls_config *) NANO_PTR(tls);
-    if ((xc = nng_dialer_create(dp, *sock, ur)) ||
+    if ((xc = nng_dialer_create(dp, sock, ur)) ||
         (xc = nng_url_parse(&up, ur)))
       goto fail;
     // re-applying server name (SNI) to an already-used config returns
     // NNG_EBUSY (config is read-only once in use); tolerate it on reuse
-    xc = nng_tls_config_server_name(cfg, up->u_hostname);
+    xc = nng_tls_config_server_name(cfg, nng_url_hostname(up));
     if (xc == NNG_EBUSY) xc = 0;
-    if (xc || (xc = nng_dialer_set_ptr(*dp, NNG_OPT_TLS_CONFIG, cfg)))
+    if (xc || (xc = nng_dialer_set_tls(*dp, cfg)))
       goto fail;
     nng_url_free(up);
     up = NULL;
@@ -163,7 +162,7 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   } else {
 
-    if ((xc = start ? nng_dial(*sock, ur, dp, start == 1 ? NNG_FLAG_NONBLOCK : 0) : nng_dialer_create(dp, *sock, ur)))
+    if ((xc = start ? nng_dial(sock, ur, dp, start == 1 ? NNG_FLAG_NONBLOCK : 0) : nng_dialer_create(dp, sock, ur)))
       goto fail;
 
     PROTECT(dialer = R_MakeExternalPtr(dp, nano_DialerSymbol, R_NilValue));
@@ -175,7 +174,7 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
   Rf_setAttrib(dialer, nano_IdSymbol, Rf_ScalarInteger(nng_dialer_id(*dp)));
   Rf_setAttrib(dialer, nano_UrlSymbol, url);
   Rf_setAttrib(dialer, nano_StateSymbol, Rf_mkString(start ? "started" : "not started"));
-  Rf_setAttrib(dialer, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(dialer, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(sock)));
 
   PROTECT(attr = Rf_getAttrib(socket, nano_DialerSymbol));
   R_xlen_t xlen = Rf_xlength(attr);
@@ -214,7 +213,7 @@ SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   const int failmode = nano_fail_mode(fail);
 
-  nng_socket *sock = (nng_socket *) NANO_PTR(socket);
+  nng_socket sock = NANO_SOCKET(socket);
   const int start = NANO_INTEGER(autostart);
   const char *ur = CHAR(STRING_ELT(url, 0));
 
@@ -227,8 +226,8 @@ SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   if (sec) {
     cfg = (nng_tls_config *) NANO_PTR(tls);
-    if ((xc = nng_listener_create(lp, *sock, ur)) ||
-        (xc = nng_listener_set_ptr(*lp, NNG_OPT_TLS_CONFIG, cfg)) ||
+    if ((xc = nng_listener_create(lp, sock, ur)) ||
+        (xc = nng_listener_set_tls(*lp, cfg)) ||
         (start && (xc = nng_listener_start(*lp, 0))))
       goto fail;
     nng_tls_config_hold(cfg);
@@ -240,7 +239,7 @@ SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   } else {
 
-    if ((xc = start ? nng_listen(*sock, ur, lp, 0) : nng_listener_create(lp, *sock, ur)))
+    if ((xc = start ? nng_listen(sock, ur, lp, 0) : nng_listener_create(lp, sock, ur)))
       goto fail;
 
     PROTECT(listener = R_MakeExternalPtr(lp, nano_ListenerSymbol, R_NilValue));
@@ -251,20 +250,9 @@ SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   NANO_CLASS2(listener, "nanoListener", "nano");
   Rf_setAttrib(listener, nano_IdSymbol, Rf_ScalarInteger(nng_listener_id(*lp)));
-  if (start) {
-    nng_url *up;
-    if (nng_url_parse(&up, ur) == 0) {
-      if (up->u_port != NULL && up->u_port[0] == '0' && up->u_port[1] == '\0') {
-        int port;
-        if (nng_listener_get_int(*lp, NNG_OPT_TCP_BOUND_PORT, &port) == 0)
-          url = nano_url_with_port(up, port);
-      }
-      nng_url_free(up);
-    }
-  }
-  Rf_setAttrib(listener, nano_UrlSymbol, url);
+  Rf_setAttrib(listener, nano_UrlSymbol, start ? nano_listener_url(*lp, url) : url);
   Rf_setAttrib(listener, nano_StateSymbol, Rf_mkString(start ? "started" : "not started"));
-  Rf_setAttrib(listener, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(*sock)));
+  Rf_setAttrib(listener, nano_SocketSymbol, Rf_ScalarInteger(nng_socket_id(sock)));
 
   PROTECT(attr = Rf_getAttrib(socket, nano_ListenerSymbol));
   R_xlen_t xlen = Rf_xlength(attr);
@@ -314,16 +302,7 @@ SEXP rnng_listener_start(SEXP listener) {
   if (xc)
     ERROR_RET(xc);
 
-  SEXP url = Rf_getAttrib(listener, nano_UrlSymbol);
-  nng_url *up;
-  if (nng_url_parse(&up, CHAR(STRING_ELT(url, 0))) == 0) {
-    if (up->u_port != NULL && up->u_port[0] == '0' && up->u_port[1] == '\0') {
-      int port;
-      if (nng_listener_get_int(*list, NNG_OPT_TCP_BOUND_PORT, &port) == 0)
-        Rf_setAttrib(listener, nano_UrlSymbol, nano_url_with_port(up, port));
-    }
-    nng_url_free(up);
-  }
+  Rf_setAttrib(listener, nano_UrlSymbol, nano_listener_url(*list, Rf_getAttrib(listener, nano_UrlSymbol)));
   Rf_setAttrib(listener, nano_StateSymbol, Rf_mkString("started"));
   return nano_success;
 
@@ -367,17 +346,10 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
   if ((sock = !NANO_PTR_CHECK(con, nano_SocketSymbol)) || !NANO_PTR_CHECK(con, nano_ContextSymbol)) {
 
     const int pipeid = sock ? nano_integer(pipe) : 0;
-    if (raw) {
-      nano_encode(&buf, data);
-    } else {
-      nano_serialize(&buf, data, NANO_PROT(con), 0, NANO_HEADROOM);
-    }
     nng_msg *msgp = NULL;
 
-    if ((xc = nng_msg_alloc(&msgp, 0)))
-      goto fail;
-
-    nano_msg_set_body(msgp, &buf, raw ? 0 : NANO_HEADROOM);
+    if ((xc = nano_msg_encode(&msgp, data, raw, NANO_PROT(con), 0)))
+      return mk_error(xc);
 
     if (pipeid) {
       nng_pipe p;
@@ -387,13 +359,11 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
 
     if (flags <= 0) {
 
-      if ((xc = sock ? nng_sendmsg(*(nng_socket *) NANO_PTR(con), msgp, flags ? NNG_FLAG_NONBLOCK : (NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK) :
+      if ((xc = sock ? nng_sendmsg(NANO_SOCKET(con), msgp, flags ? NNG_FLAG_NONBLOCK : (NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK) :
                        nng_ctx_sendmsg(*(nng_ctx *) NANO_PTR(con), msgp, flags ? NNG_FLAG_NONBLOCK : (NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK))) {
         nng_msg_free(msgp);
-        goto fail;
+        return mk_error(xc);
       }
-
-      NANO_FREE(buf);
 
     } else {
 
@@ -401,14 +371,13 @@ SEXP rnng_send(SEXP con, SEXP data, SEXP mode, SEXP block, SEXP pipe) {
 
       if ((xc = nng_aio_alloc(&aiop, NULL, NULL))) {
         nng_msg_free(msgp);
-        goto fail;
+        return mk_error(xc);
       }
 
       nng_aio_set_msg(aiop, msgp);
       nng_aio_set_timeout(aiop, flags);
-      sock ? nng_send_aio(*(nng_socket *) NANO_PTR(con), aiop) :
+      sock ? nng_socket_send(NANO_SOCKET(con), aiop) :
              nng_ctx_send(*(nng_ctx *) NANO_PTR(con), aiop);
-      NANO_FREE(buf);
       nng_aio_wait(aiop);
       if ((xc = nng_aio_result(aiop)))
         nng_msg_free(nng_aio_get_msg(aiop));
@@ -481,12 +450,12 @@ SEXP rnng_recv(SEXP con, SEXP mode, SEXP block) {
   if (!NANO_PTR_CHECK(con, nano_SocketSymbol)) {
 
     const uint8_t mod = nano_matcharg(mode);
-    nng_socket *sock = (nng_socket *) NANO_PTR(con);
+    nng_socket sock = NANO_SOCKET(con);
     nng_msg *msgp = NULL;
 
     if (flags <= 0) {
 
-      if ((xc = nng_recvmsg(*sock, &msgp, (flags < 0 || NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK)))
+      if ((xc = nng_recvmsg(sock, &msgp, (flags < 0 || NANO_INTEGER(block) != 1) * NNG_FLAG_NONBLOCK)))
         goto fail;
       
     } else {
@@ -495,7 +464,7 @@ SEXP rnng_recv(SEXP con, SEXP mode, SEXP block) {
       if ((xc = nng_aio_alloc(&aiop, NULL, NULL)))
         goto fail;
       nng_aio_set_timeout(aiop, flags);
-      nng_recv_aio(*sock, aiop);
+      nng_socket_recv(sock, aiop);
       nng_aio_wait(aiop);
       if ((xc = nng_aio_result(aiop))) {
         nng_aio_free(aiop);

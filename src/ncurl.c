@@ -5,11 +5,229 @@
 
 // internals -------------------------------------------------------------------
 
-// Helper to build named list of all response headers
-static SEXP build_all_headers(nng_http_res *res) {
+static void nano_tmpl_free(nano_http_tmpl *t) {
+
+  free(t->uri);
+  free(t->method);
+  for (int i = 0; i < t->count; i++) {
+    free(t->names[i]);
+    free(t->values[i]);
+  }
+  free(t->names);
+  free(t->values);
+  free(t->body);
+  memset(t, 0, sizeof(nano_http_tmpl));
+
+}
+
+static int nano_tmpl_set_uri(nano_http_tmpl *t, const char *path, const char *query) {
+
+  if (path == NULL || path[0] == '\0')
+    path = "/";
+  const size_t len = strlen(path) + (query != NULL ? strlen(query) + 1 : 0) + 1;
+  char *uri = malloc(len);
+  if (uri == NULL)
+    return NNG_ENOMEM;
+  if (query != NULL)
+    snprintf(uri, len, "%s?%s", path, query);
+  else
+    snprintf(uri, len, "%s", path);
+  free(t->uri);
+  t->uri = uri;
+  return 0;
+
+}
+
+static int nano_tmpl_set_method(nano_http_tmpl *t, SEXP method) {
+
+  char *mthd = NULL;
+  if (method != R_NilValue && (mthd = strdup(CHAR(STRING_ELT(method, 0)))) == NULL)
+    return NNG_ENOMEM;
+  free(t->method);
+  t->method = mthd;
+  return 0;
+
+}
+
+static int nano_tmpl_set_headers(nano_http_tmpl *t, SEXP headers) {
+
+  for (int i = 0; i < t->count; i++) {
+    free(t->names[i]);
+    free(t->values[i]);
+  }
+  free(t->names);
+  free(t->values);
+  t->names = t->values = NULL;
+  t->count = 0;
+
+  if (headers == R_NilValue)
+    return 0;
+  const R_xlen_t hlen = XLENGTH(headers);
+  SEXP hnames = Rf_getAttrib(headers, R_NamesSymbol);
+  if (TYPEOF(hnames) != STRSXP || XLENGTH(hnames) != hlen || hlen == 0)
+    return 0;
+  if (TYPEOF(headers) != STRSXP && TYPEOF(headers) != VECSXP)
+    return 0;
+
+  t->names = calloc((size_t) hlen, sizeof(char *));
+  t->values = calloc((size_t) hlen, sizeof(char *));
+  if (t->names == NULL || t->values == NULL)
+    return NNG_ENOMEM;
+
+  const SEXP *hnames_p = STRING_PTR_RO(hnames);
+  for (R_xlen_t i = 0; i < hlen; i++) {
+    const char *value;
+    if (TYPEOF(headers) == STRSXP) {
+      value = CHAR(STRING_ELT(headers, i));
+    } else {
+      SEXP h = VECTOR_ELT(headers, i);
+      if (TYPEOF(h) != STRSXP || XLENGTH(h) == 0)
+        continue;
+      value = CHAR(STRING_ELT(h, 0));
+    }
+    char *name = strdup(CHAR(hnames_p[i]));
+    char *val = strdup(value);
+    if (name == NULL || val == NULL) {
+      free(name);
+      free(val);
+      return NNG_ENOMEM;
+    }
+    t->names[t->count] = name;
+    t->values[t->count] = val;
+    t->count++;
+  }
+  return 0;
+
+}
+
+static int nano_tmpl_set_body(nano_http_tmpl *t, SEXP data) {
+
+  const unsigned char *buf = NULL;
+  size_t len = 0;
+  switch (TYPEOF(data)) {
+  case STRSXP:
+    buf = (const unsigned char *) CHAR(STRING_ELT(data, 0));
+    len = strlen((const char *) buf);
+    break;
+  case RAWSXP:
+    buf = (const unsigned char *) DATAPTR_RO(data);
+    len = (size_t) XLENGTH(data);
+    break;
+  }
+
+  unsigned char *body = NULL;
+  if (len && (body = malloc(len)) == NULL)
+    return NNG_ENOMEM;
+  if (len)
+    memcpy(body, buf, len);
+  free(t->body);
+  t->body = body;
+  t->blen = len;
+  return 0;
+
+}
+
+static int nano_tmpl_init(nano_http_tmpl *t, const nng_url *url, SEXP method,
+                          SEXP headers, SEXP data) {
+
+  int xc;
+  nano_tmpl_free(t);
+  if ((xc = nano_tmpl_set_uri(t, nng_url_path(url), nng_url_query(url))) ||
+      (xc = nano_tmpl_set_method(t, method)) ||
+      (xc = nano_tmpl_set_headers(t, headers)) ||
+      (xc = nano_tmpl_set_body(t, data)))
+    nano_tmpl_free(t);
+  return xc;
+
+}
+
+// a reset connection keeps only its host: every other request field is
+// reapplied from the template before each transaction
+static int nano_tmpl_apply(nng_http *conn, nano_http_tmpl *t) {
+
+  int xc;
+  if ((xc = nng_http_set_uri(conn, t->uri, NULL)))
+    return xc;
+  if (t->method != NULL)
+    nng_http_set_method(conn, t->method);
+  for (int i = 0; i < t->count; i++) {
+    if ((xc = nng_http_set_header(conn, t->names[i], t->values[i])))
+      return xc;
+  }
+  if (t->blen)
+    nng_http_set_body(conn, t->body, t->blen);
+  return 0;
+
+}
+
+static int nano_handle_tls(nano_handle *h, SEXP tls) {
+
+  if (strcmp(nng_url_scheme(h->url), "https"))
+    return 0;
+
+  int xc;
+  if (tls == R_NilValue) {
+    if ((xc = nng_tls_config_alloc(&h->cfg, NNG_TLS_MODE_CLIENT)) ||
+        (xc = nng_tls_config_server_name(h->cfg, nng_url_hostname(h->url))) ||
+        (xc = nng_tls_config_auth_mode(h->cfg, NNG_TLS_AUTH_MODE_NONE)))
+      return xc;
+  } else {
+    h->cfg = (nng_tls_config *) NANO_PTR(tls);
+    nng_tls_config_hold(h->cfg);
+    // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
+    xc = nng_tls_config_server_name(h->cfg, nng_url_hostname(h->url));
+    if (xc && xc != NNG_EBUSY)
+      return xc;
+  }
+
+  return nng_http_client_set_tls(h->cli, h->cfg);
+
+}
+
+static int nano_handle_init(nano_handle *h, SEXP method, SEXP headers,
+                            SEXP data, SEXP tls) {
+
+  int xc;
+  if ((xc = nano_tmpl_init(&h->tmpl, h->url, method, headers, data)) ||
+      (xc = nng_http_client_alloc(&h->cli, h->url)) ||
+      (xc = nano_handle_tls(h, tls)))
+    return xc;
+  return 0;
+
+}
+
+// the single owner of each connection: a failed or cancelled transaction is
+// connection-fatal, and closing frees the connection, so it is closed once
+static void nano_handle_close_conn(nano_handle *h) {
+
+  if (h->conn != NULL) {
+    nng_http_close(h->conn);
+    h->conn = NULL;
+  }
+
+}
+
+static void nano_handle_release(nano_handle *h) {
+
+  nano_handle_close_conn(h);
+  if (h->cli != NULL) {
+    nng_http_client_free(h->cli);
+    h->cli = NULL;
+  }
+  if (h->cfg != NULL) {
+    nng_tls_config_free(h->cfg);
+    h->cfg = NULL;
+  }
+  nano_tmpl_free(&h->tmpl);
+
+}
+
+static SEXP nano_all_headers(nng_http *conn) {
+
+  const char *key, *val;
+  void *ptr = NULL;
   int count = 0;
-  for (nano_http_header_s *h = nano_http_header_first(res); h != NULL;
-       h = nano_http_header_next(res, h))
+  while (nng_http_next_header(conn, &key, &val, &ptr))
     count++;
 
   if (count == 0)
@@ -21,45 +239,83 @@ static SEXP build_all_headers(nng_http_res *res) {
   Rf_namesgets(rvec, rnames);
 
   int i = 0;
-  for (nano_http_header_s *h = nano_http_header_first(res); h != NULL;
-       h = nano_http_header_next(res, h)) {
-    SET_STRING_ELT(rnames, i, Rf_mkChar(h->name));
-    SET_VECTOR_ELT(rvec, i, Rf_mkString(h->value));
+  ptr = NULL;
+  while (i < count && nng_http_next_header(conn, &key, &val, &ptr)) {
+    SET_STRING_ELT(rnames, i, Rf_mkChar(key));
+    SET_VECTOR_ELT(rvec, i, Rf_mkString(val));
     i++;
   }
 
   UNPROTECT(1);
   return rvec;
+
 }
 
-// Helper to set request headers from a named character vector or named list
-static int nano_set_req_headers(nng_http_req *req, SEXP headers) {
-  if (headers == R_NilValue)
-    return 0;
-  const R_xlen_t hlen = XLENGTH(headers);
-  SEXP hnames = Rf_getAttrib(headers, R_NamesSymbol);
-  if (TYPEOF(hnames) != STRSXP || XLENGTH(hnames) != hlen)
-    return 0;
-  const SEXP *hnames_p = STRING_PTR_RO(hnames);
-  int xc = 0;
-  switch (TYPEOF(headers)) {
-  case STRSXP: {
-    const SEXP *headers_p = STRING_PTR_RO(headers);
-    for (R_xlen_t i = 0; i < hlen; i++)
-      if ((xc = nng_http_req_set_header(req, CHAR(hnames_p[i]), CHAR(headers_p[i]))))
-        break;
-    break;
-  }
-  case VECSXP:
-    for (R_xlen_t i = 0; i < hlen; i++) {
-      SEXP h = VECTOR_ELT(headers, i);
-      if (TYPEOF(h) == STRSXP && XLENGTH(h) &&
-          (xc = nng_http_req_set_header(req, CHAR(hnames_p[i]), CHAR(STRING_ELT(h, 0)))))
-        break;
+static SEXP nano_response_headers(nng_http *conn, SEXP response, const int relo) {
+
+  if (response != R_NilValue && TYPEOF(response) == LGLSXP && LOGICAL(response)[0] == 1)
+    return nano_all_headers(conn);
+
+  int chk_resp = response != R_NilValue && TYPEOF(response) == STRSXP;
+  SEXP rvec = R_NilValue;
+
+  if (relo) {
+    if (chk_resp) {
+      const R_xlen_t rlen = XLENGTH(response);
+      PROTECT(response = Rf_xlengthgets(response, rlen + 1));
+      SET_STRING_ELT(response, rlen, Rf_mkChar("Location"));
+    } else {
+      PROTECT(response = Rf_mkString("Location"));
+      chk_resp = 1;
     }
-    break;
   }
-  return xc;
+
+  if (chk_resp) {
+    const R_xlen_t rlen = XLENGTH(response);
+    PROTECT(rvec = Rf_allocVector(VECSXP, rlen));
+    Rf_namesgets(rvec, response);
+    const SEXP *response_p = STRING_PTR_RO(response);
+    for (R_xlen_t i = 0; i < rlen; i++) {
+      const char *r = nng_http_get_header(conn, CHAR(response_p[i]));
+      SET_VECTOR_ELT(rvec, i, r == NULL ? R_NilValue : Rf_mkString(r));
+    }
+    UNPROTECT(1);
+  }
+  if (relo) UNPROTECT(1);
+
+  return rvec;
+
+}
+
+static SEXP nano_response_body(nng_http *conn, const int convert) {
+
+  void *dat;
+  size_t sz;
+  SEXP vec;
+  nng_http_get_body(conn, &dat, &sz);
+
+  if (convert) {
+    vec = nano_raw_char(dat, sz);
+  } else {
+    vec = Rf_allocVector(RAWSXP, sz);
+    if (sz)
+      memcpy(NANO_DATAPTR(vec), dat, sz);
+  }
+  return vec;
+
+}
+
+static SEXP nano_response_list(nng_http *conn, SEXP response, const int relo, const int convert) {
+
+  const char *names[] = {"status", "headers", "data", ""};
+  SEXP out;
+  PROTECT(out = Rf_mkNamed(VECSXP, names));
+  SET_VECTOR_ELT(out, 0, Rf_ScalarInteger((int) nng_http_get_status(conn)));
+  SET_VECTOR_ELT(out, 1, nano_response_headers(conn, response, relo));
+  SET_VECTOR_ELT(out, 2, nano_response_body(conn, convert));
+  UNPROTECT(1);
+  return out;
+
 }
 
 static SEXP mk_error_haio(const int xc, SEXP env) {
@@ -109,33 +365,29 @@ static SEXP mk_error_ncurlaio(const int xc) {
 
 }
 
-static nano_buf nano_char_buf(const SEXP data) {
-
-  nano_buf buf = {0};
-  switch (TYPEOF(data)) {
-  case STRSXP: {
-    const char *s = CHAR(STRING_ELT(data, 0));
-    NANO_INIT(&buf, (unsigned char *) s, strlen(s));
-    break;
-  }
-  case RAWSXP:
-    NANO_INIT(&buf, NANO_DATAPTR(data), XLENGTH(data));
-    break;
-  }
-
-  return buf;
-
-}
-
 // aio completion callbacks ----------------------------------------------------
 
+// connect and transaction run on one aio: the cancel flag is read under the
+// lock that also orders the transaction's start, so a stop requested between
+// the two stages is never lost to the aio reset at the start of the second
 static void haio_complete(void *arg) {
 
   nano_aio *haio = (nano_aio *) arg;
-  const int res = nng_aio_result(haio->aio);
-
+  nano_handle *handle = (nano_handle *) haio->next;
+  int res = nng_aio_result(haio->aio);
   void *cb;
+
   nng_mtx_lock(nano_aio_mtx);
+  if (handle->conn == NULL && res == 0) {
+    handle->conn = nng_aio_get_output(haio->aio, 0);
+    if (handle->cancel) {
+      res = NNG_ECANCELED;
+    } else if ((res = nano_tmpl_apply(handle->conn, &handle->tmpl)) == 0) {
+      nng_http_transact(handle->conn, haio->aio);
+      nng_mtx_unlock(nano_aio_mtx);
+      return;
+    }
+  }
   haio->result = res - !res;
   cb = haio->cb;
   nng_mtx_unlock(nano_aio_mtx);
@@ -145,11 +397,19 @@ static void haio_complete(void *arg) {
 
 }
 
-static void session_complete(void *arg) {
+void nano_http_stop_begin(nano_aio *haio) {
 
-  nano_aio *haio = (nano_aio *) arg;
-  const int res = nng_aio_result(haio->aio);
-  haio->result = res - !res;
+  nano_handle *handle = (nano_handle *) haio->next;
+  nng_mtx_lock(nano_aio_mtx);
+  handle->cancel = 1;
+  nng_mtx_unlock(nano_aio_mtx);
+
+}
+
+void nano_http_stop_end(nano_aio *haio) {
+
+  if (haio->result > 0)
+    nano_handle_close_conn((nano_handle *) haio->next);
 
 }
 
@@ -158,14 +418,11 @@ static void session_complete(void *arg) {
 static void haio_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_handle *handle = (nano_handle *) xp->next;
   nng_aio_free(xp->aio);
-  if (handle->cfg != NULL)
-    nng_tls_config_free(handle->cfg);
-  nng_http_res_free(handle->res);
-  nng_http_req_free(handle->req);
-  nng_http_client_free(handle->cli);
+  nano_handle_release(handle);
   nng_url_free(handle->url);
   free(handle);
   free(xp);
@@ -175,16 +432,11 @@ static void haio_finalizer(SEXP xptr) {
 static void session_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_handle *handle = (nano_handle *) xp->next;
-  if (xp->data != NULL)
-    nng_http_conn_close((nng_http_conn *) xp->data);
   nng_aio_free(xp->aio);
-  if (handle->cfg != NULL)
-    nng_tls_config_free(handle->cfg);
-  nng_http_res_free(handle->res);
-  nng_http_req_free(handle->req);
-  nng_http_client_free(handle->cli);
+  nano_handle_release(handle);
   nng_url_free(handle->url);
   free(handle);
   free(xp);
@@ -195,64 +447,24 @@ static void session_finalizer(SEXP xptr) {
 
 static inline SEXP create_aio_http(SEXP env, nano_aio *haio, int typ) {
 
-  if (haio->result > 0)
-    return mk_error_haio(haio->result, env);
-
-  void *dat;
-  size_t sz;
-  SEXP out, vec, rvec, response;
   nano_handle *handle = (nano_handle *) haio->next;
 
+  if (haio->result > 0) {
+    nano_handle_close_conn(handle);
+    return mk_error_haio(haio->result, env);
+  }
+
+  SEXP out, response;
+  nng_http *conn = handle->conn;
+
   PROTECT(response = nano_findVarInFrame(env, nano_ResponseSymbol, NULL));
-  const int all_resp = response != R_NilValue && TYPEOF(response) == LGLSXP && LOGICAL(response)[0] == 1;
-  int chk_resp = response != R_NilValue && TYPEOF(response) == STRSXP;
-  const uint16_t code = nng_http_res_get_status(handle->res), relo = code >= 300 && code < 400;
+  const int code = (int) nng_http_get_status(conn), relo = code >= 300 && code < 400;
   Rf_defineVar(nano_ResultSymbol, Rf_ScalarInteger(code), env);
-
-  if (all_resp) {
-    rvec = build_all_headers(handle->res);
-  } else {
-    if (relo) {
-      if (chk_resp) {
-        const R_xlen_t rlen = XLENGTH(response);
-        PROTECT(response = Rf_xlengthgets(response, rlen + 1));
-        SET_STRING_ELT(response, rlen, Rf_mkChar("Location"));
-      } else {
-        PROTECT(response = Rf_mkString("Location"));
-        chk_resp = 1;
-      }
-    }
-
-    if (chk_resp) {
-      const R_xlen_t rlen = XLENGTH(response);
-      PROTECT(rvec = Rf_allocVector(VECSXP, rlen));
-      Rf_namesgets(rvec, response);
-      const SEXP *response_p = STRING_PTR_RO(response);
-      for (R_xlen_t i = 0; i < rlen; i++) {
-        const char *r = nng_http_res_get_header(handle->res, CHAR(response_p[i]));
-        SET_VECTOR_ELT(rvec, i, r == NULL ? R_NilValue : Rf_mkString(r));
-      }
-      UNPROTECT(1);
-    } else {
-      rvec = R_NilValue;
-    }
-    if (relo) UNPROTECT(1);
-  }
+  Rf_defineVar(nano_ProtocolSymbol, nano_response_headers(conn, response, relo), env);
   UNPROTECT(1);
-  Rf_defineVar(nano_ProtocolSymbol, rvec, env);
-
-  nng_http_res_get_data(handle->res, &dat, &sz);
-
-  if (haio->mode) {
-    vec = nano_raw_char(dat, sz);
-  } else {
-    vec = Rf_allocVector(RAWSXP, sz);
-    if (dat != NULL)
-      memcpy(NANO_DATAPTR(vec), dat, sz);
-  }
-  Rf_defineVar(nano_ValueSymbol, vec, env);
-
+  Rf_defineVar(nano_ValueSymbol, nano_response_body(conn, haio->mode), env);
   Rf_defineVar(nano_AioSymbol, R_NilValue, env);
+  nano_handle_close_conn(handle);
 
   switch (typ) {
   case 0: out = nano_findVarInFrame(env, nano_ResultSymbol, NULL); break;
@@ -305,169 +517,64 @@ SEXP rnng_ncurl(SEXP http, SEXP convert, SEXP follow, SEXP method, SEXP headers,
                 SEXP data, SEXP response, SEXP timeout, SEXP tls) {
 
   const char *addr = CHAR(STRING_ELT(http, 0));
-  const char *mthd = method != R_NilValue ? CHAR(STRING_ELT(method, 0)) : NULL;
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);
   if (tls != R_NilValue && NANO_PTR_CHECK(tls, nano_TlsSymbol))
     Rf_error("`tls` is not a valid TLS Configuration");
-  const int all_resp = response != R_NilValue && TYPEOF(response) == LGLSXP && LOGICAL(response)[0] == 1;
-  int chk_resp = response != R_NilValue && TYPEOF(response) == STRSXP;
 
-  nng_url *url = NULL;
-  nng_http_client *client = NULL;
-  nng_http_req *req = NULL;
-  nng_http_res *res = NULL;
+  nano_handle handle;
+  memset(&handle, 0, sizeof(nano_handle));
   nng_aio *aio = NULL;
-  nng_tls_config *cfg = NULL;
-  uint16_t code, relo;
-  int xc;
+  int xc, code;
 
-  if ((xc = nng_url_parse(&url, addr)))
+  if ((xc = nng_url_parse(&handle.url, addr)) ||
+      (xc = nng_aio_alloc(&aio, NULL, NULL)))
     goto fail;
+  nng_aio_set_timeout(aio, dur);
 
   relocall:
 
-  if ((xc = nng_http_client_alloc(&client, url)) ||
-      (xc = nng_http_req_alloc(&req, url)) ||
-      (xc = nng_http_res_alloc(&res)) ||
-      (xc = nng_aio_alloc(&aio, NULL, NULL)))
+  if ((xc = nano_handle_init(&handle, method, headers, data, tls)))
     goto fail;
 
-  if (mthd != NULL && (xc = nng_http_req_set_method(req, mthd)))
+  nng_http_client_connect(handle.cli, aio);
+  nng_aio_wait(aio);
+  if ((xc = nng_aio_result(aio)))
+    goto fail;
+  handle.conn = nng_aio_get_output(aio, 0);
+
+  if ((xc = nano_tmpl_apply(handle.conn, &handle.tmpl)))
     goto fail;
 
-  if ((xc = nano_set_req_headers(req, headers)))
-    goto fail;
-  if (data != R_NilValue) {
-    nano_buf enc = nano_char_buf(data);
-    if (enc.cur && (xc = nng_http_req_set_data(req, enc.buf, enc.cur)))
-      goto fail;
-  }
-
-  if (!strcmp(url->u_scheme, "https")) {
-
-    if (tls == R_NilValue) {
-      if ((xc = nng_tls_config_alloc(&cfg, NNG_TLS_MODE_CLIENT)) ||
-          (xc = nng_tls_config_server_name(cfg, url->u_hostname)) ||
-          (xc = nng_tls_config_auth_mode(cfg, NNG_TLS_AUTH_MODE_NONE)) ||
-          (xc = nng_http_client_set_tls(client, cfg)))
-        goto fail;
-
-    } else {
-      cfg = (nng_tls_config *) NANO_PTR(tls);
-      nng_tls_config_hold(cfg);
-
-      // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
-      xc = nng_tls_config_server_name(cfg, url->u_hostname);
-      if (xc == NNG_EBUSY) xc = 0;
-      if (xc || (xc = nng_http_client_set_tls(client, cfg)))
-        goto fail;
-    }
-
-  }
-
-  nng_aio_set_timeout(aio, dur);
-  nng_http_client_transact(client, req, res, aio);
+  nng_http_transact(handle.conn, aio);
   nng_aio_wait(aio);
   if ((xc = nng_aio_result(aio)))
     goto fail;
 
-  if (cfg != NULL)
-    nng_tls_config_free(cfg);
-  nng_aio_free(aio);
-  aio = NULL;
-
-  code = nng_http_res_get_status(res), relo = code >= 300 && code < 400;
+  code = (int) nng_http_get_status(handle.conn);
+  const int relo = code >= 300 && code < 400;
 
   if (relo && NANO_INTEGER(follow)) {
-    const char *location = nng_http_res_get_header(res, "Location");
-    if (location == NULL) goto resume;
-    nng_url *oldurl = url;
-    xc = nng_url_parse(&url, location);
-    if (xc) goto resume;
-    nng_http_res_free(res);
-    res = NULL;
-    nng_http_req_free(req);
-    req = NULL;
-    nng_http_client_free(client);
-    client = NULL;
-    nng_url_free(oldurl);
-    cfg = NULL;
-    goto relocall;
-  }
-
-  resume: ;
-
-  SEXP out, vec, rvec;
-  void *dat;
-  size_t sz;
-  const char *names[] = {"status", "headers", "data", ""};
-
-  PROTECT(out = Rf_mkNamed(VECSXP, names));
-
-  SET_VECTOR_ELT(out, 0, Rf_ScalarInteger(code));
-
-  if (all_resp) {
-    rvec = build_all_headers(res);
-    SET_VECTOR_ELT(out, 1, rvec);
-  } else {
-    if (relo) {
-      if (chk_resp) {
-        const R_xlen_t rlen = XLENGTH(response);
-        PROTECT(response = Rf_xlengthgets(response, rlen + 1));
-        SET_STRING_ELT(response, rlen, Rf_mkChar("Location"));
-      } else {
-        PROTECT(response = Rf_mkString("Location"));
-        chk_resp = 1;
-      }
+    const char *location = nng_http_get_header(handle.conn, "Location");
+    nng_url *newurl;
+    if (location != NULL && nng_url_parse(&newurl, location) == 0) {
+      nano_handle_release(&handle);
+      nng_url_free(handle.url);
+      handle.url = newurl;
+      goto relocall;
     }
-
-    if (chk_resp) {
-      const R_xlen_t rlen = XLENGTH(response);
-      rvec = Rf_allocVector(VECSXP, rlen);
-      SET_VECTOR_ELT(out, 1, rvec);
-      Rf_namesgets(rvec, response);
-      const SEXP *response_p = STRING_PTR_RO(response);
-      for (R_xlen_t i = 0; i < rlen; i++) {
-        const char *r = nng_http_res_get_header(res, CHAR(response_p[i]));
-        SET_VECTOR_ELT(rvec, i, r == NULL ? R_NilValue : Rf_mkString(r));
-      }
-    } else {
-      rvec = R_NilValue;
-      SET_VECTOR_ELT(out, 1, rvec);
-    }
-    if (relo) UNPROTECT(1);
   }
 
-  nng_http_res_get_data(res, &dat, &sz);
+  SEXP out = nano_response_list(handle.conn, response, relo, NANO_INTEGER(convert));
 
-  if (NANO_INTEGER(convert)) {
-    vec = nano_raw_char(dat, sz);
-  } else {
-    vec = Rf_allocVector(RAWSXP, sz);
-    if (dat != NULL)
-      memcpy(NANO_DATAPTR(vec), dat, sz);
-  }
-  SET_VECTOR_ELT(out, 2, vec);
-
-  nng_http_res_free(res);
-  nng_http_req_free(req);
-  nng_http_client_free(client);
-  nng_url_free(url);
-
-  UNPROTECT(1);
+  nano_handle_release(&handle);
+  nng_url_free(handle.url);
+  nng_aio_free(aio);
   return out;
 
   fail:
-  if (cfg != NULL)
-    nng_tls_config_free(cfg);
+  nano_handle_release(&handle);
+  nng_url_free(handle.url);
   nng_aio_free(aio);
-  if (res != NULL)
-    nng_http_res_free(res);
-  if (req != NULL)
-    nng_http_req_free(req);
-  if (client != NULL)
-    nng_http_client_free(client);
-  nng_url_free(url);
   return mk_error_ncurl(xc);
 
 }
@@ -478,7 +585,6 @@ SEXP rnng_ncurl_aio(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP dat
                     SEXP response, SEXP timeout, SEXP tls, SEXP clo) {
 
   const char *httr = CHAR(STRING_ELT(http, 0));
-  const char *mthd = method != R_NilValue ? CHAR(STRING_ELT(method, 0)) : NULL;
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);
   if (tls != R_NilValue && NANO_PTR_CHECK(tls, nano_TlsSymbol))
     Rf_error("`tls` is not a valid TLS Configuration");
@@ -497,47 +603,12 @@ SEXP rnng_ncurl_aio(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP dat
   haio->next = handle;
 
   if ((xc = nng_url_parse(&handle->url, httr)) ||
-      (xc = nng_http_client_alloc(&handle->cli, handle->url)) ||
-      (xc = nng_http_req_alloc(&handle->req, handle->url)) ||
-      (xc = nng_http_res_alloc(&handle->res)) ||
+      (xc = nano_handle_init(handle, method, headers, data, tls)) ||
       (xc = nng_aio_alloc(&haio->aio, haio_complete, haio)))
     goto fail;
 
-  if (mthd != NULL && (xc = nng_http_req_set_method(handle->req, mthd)))
-    goto fail;
-
-  if ((xc = nano_set_req_headers(handle->req, headers)))
-    goto fail;
-  if (data != R_NilValue) {
-    nano_buf enc = nano_char_buf(data);
-    if (enc.cur && (xc = nng_http_req_copy_data(handle->req, enc.buf, enc.cur)))
-      goto fail;
-  }
-
-  if (!strcmp(handle->url->u_scheme, "https")) {
-
-    if (tls == R_NilValue) {
-      if ((xc = nng_tls_config_alloc(&handle->cfg, NNG_TLS_MODE_CLIENT)) ||
-          (xc = nng_tls_config_server_name(handle->cfg, handle->url->u_hostname)) ||
-          (xc = nng_tls_config_auth_mode(handle->cfg, NNG_TLS_AUTH_MODE_NONE)) ||
-          (xc = nng_http_client_set_tls(handle->cli, handle->cfg)))
-        goto fail;
-
-    } else {
-      handle->cfg = (nng_tls_config *) NANO_PTR(tls);
-      nng_tls_config_hold(handle->cfg);
-
-      // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
-      xc = nng_tls_config_server_name(handle->cfg, handle->url->u_hostname);
-      if (xc == NNG_EBUSY) xc = 0;
-      if (xc || (xc = nng_http_client_set_tls(handle->cli, handle->cfg)))
-        goto fail;
-    }
-
-  }
-
   nng_aio_set_timeout(haio->aio, dur);
-  nng_http_client_transact(handle->cli, handle->req, handle->res, haio->aio);
+  nng_http_client_connect(handle->cli, haio->aio);
 
   PROTECT(aio = R_MakeExternalPtr(haio, nano_AioSymbol, R_NilValue));
   R_RegisterCFinalizerEx(aio, haio_finalizer, TRUE);
@@ -562,15 +633,8 @@ SEXP rnng_ncurl_aio(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP dat
   return env;
 
   fail:
-  if (handle->cfg != NULL)
-    nng_tls_config_free(handle->cfg);
   nng_aio_free(haio->aio);
-  if (handle->res != NULL)
-    nng_http_res_free(handle->res);
-  if (handle->req != NULL)
-    nng_http_req_free(handle->req);
-  if (handle->cli != NULL)
-    nng_http_client_free(handle->cli);
+  nano_handle_release(handle);
   nng_url_free(handle->url);
   failmem:
   free(handle);
@@ -593,11 +657,21 @@ SEXP rnng_aio_http_data(SEXP env) {
 
 // ncurl session ---------------------------------------------------------------
 
+static int nano_session_connect(nano_aio *haio, nano_handle *handle) {
+
+  int xc;
+  nng_http_client_connect(handle->cli, haio->aio);
+  nng_aio_wait(haio->aio);
+  if ((xc = nng_aio_result(haio->aio)) == 0)
+    handle->conn = nng_aio_get_output(haio->aio, 0);
+  return xc;
+
+}
+
 SEXP rnng_ncurl_session(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP data,
                         SEXP response, SEXP timeout, SEXP tls) {
 
   const char *httr = CHAR(STRING_ELT(http, 0));
-  const char *mthd = method != R_NilValue ? CHAR(STRING_ELT(method, 0)) : NULL;
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);
   if (tls != R_NilValue && NANO_PTR_CHECK(tls, nano_TlsSymbol))
     Rf_error("`tls` is not a valid TLS Configuration");
@@ -616,54 +690,13 @@ SEXP rnng_ncurl_session(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP
   haio->next = handle;
 
   if ((xc = nng_url_parse(&handle->url, httr)) ||
-      (xc = nng_http_client_alloc(&handle->cli, handle->url)) ||
-      (xc = nng_http_req_alloc(&handle->req, handle->url)) ||
-      (xc = nng_http_res_alloc(&handle->res)) ||
-      (xc = nng_aio_alloc(&haio->aio, session_complete, haio)))
+      (xc = nano_handle_init(handle, method, headers, data, tls)) ||
+      (xc = nng_aio_alloc(&haio->aio, NULL, NULL)))
     goto fail;
-
-  if (mthd != NULL && (xc = nng_http_req_set_method(handle->req, mthd)))
-    goto fail;
-
-  if ((xc = nano_set_req_headers(handle->req, headers)))
-    goto fail;
-  if (data != R_NilValue) {
-    nano_buf enc = nano_char_buf(data);
-    if (enc.cur && (xc = nng_http_req_copy_data(handle->req, enc.buf, enc.cur)))
-      goto fail;
-  }
-
-  if (!strcmp(handle->url->u_scheme, "https")) {
-
-    if (tls == R_NilValue) {
-      if ((xc = nng_tls_config_alloc(&handle->cfg, NNG_TLS_MODE_CLIENT)) ||
-          (xc = nng_tls_config_server_name(handle->cfg, handle->url->u_hostname)) ||
-          (xc = nng_tls_config_auth_mode(handle->cfg, NNG_TLS_AUTH_MODE_NONE)) ||
-          (xc = nng_http_client_set_tls(handle->cli, handle->cfg)))
-        goto fail;
-
-    } else {
-
-      handle->cfg = (nng_tls_config *) NANO_PTR(tls);
-      nng_tls_config_hold(handle->cfg);
-
-      // tolerate NNG_EBUSY when re-applying server name (SNI) on a reused config
-      xc = nng_tls_config_server_name(handle->cfg, handle->url->u_hostname);
-      if (xc == NNG_EBUSY) xc = 0;
-      if (xc || (xc = nng_http_client_set_tls(handle->cli, handle->cfg)))
-        goto fail;
-    }
-
-  }
 
   nng_aio_set_timeout(haio->aio, dur);
-  nng_http_client_connect(handle->cli, haio->aio);
-  nng_aio_wait(haio->aio);
-  if ((xc = haio->result) > 0)
+  if ((xc = nano_session_connect(haio, handle)))
     goto fail;
-
-  nng_http_conn *conn = nng_aio_get_output(haio->aio, 0);
-  haio->data = conn;
 
   int store_resp = response != R_NilValue &&
     (TYPEOF(response) == STRSXP || (TYPEOF(response) == LGLSXP && LOGICAL(response)[0] == 1));
@@ -675,15 +708,8 @@ SEXP rnng_ncurl_session(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP
   return sess;
 
   fail:
-  if (handle->cfg != NULL)
-    nng_tls_config_free(handle->cfg);
   nng_aio_free(haio->aio);
-  if (handle->res != NULL)
-    nng_http_res_free(handle->res);
-  if (handle->req != NULL)
-    nng_http_req_free(handle->req);
-  if (handle->cli != NULL)
-    nng_http_client_free(handle->cli);
+  nano_handle_release(handle);
   nng_url_free(handle->url);
   failmem:
   free(handle);
@@ -692,65 +718,38 @@ SEXP rnng_ncurl_session(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP
 
 }
 
+// after a failure the session keeps only its template, and the next
+// transaction runs on a fresh connection
 SEXP rnng_ncurl_transact(SEXP session) {
 
   if (NANO_PTR_CHECK(session, nano_StatusSymbol))
     Rf_error("`session` is not a valid or active ncurlSession");
 
   nano_aio *haio = (nano_aio *) NANO_PTR(session);
-
-  if (haio->data == NULL)
-    return mk_error_ncurl(7);
-
-  nng_http_conn *conn = (nng_http_conn *) haio->data;
   nano_handle *handle = (nano_handle *) haio->next;
-  nng_http_conn_transact(conn, handle->req, handle->res, haio->aio);
+  int xc;
+
+  if (handle->closed)
+    return mk_error_ncurl(NNG_ECLOSED);
+
+  if (handle->conn == NULL && (xc = nano_session_connect(haio, handle)))
+    return mk_error_ncurl(xc);
+
+  if ((xc = nano_tmpl_apply(handle->conn, &handle->tmpl)))
+    goto fail;
+
+  nng_http_transact(handle->conn, haio->aio);
   nng_aio_wait(haio->aio);
-  if (haio->result > 0)
-    return mk_error_ncurl(haio->result);
+  if ((xc = nng_aio_result(haio->aio)))
+    goto fail;
 
-  SEXP out, vec, rvec, response;
-  void *dat;
-  size_t sz;
-  const char *names[] = {"status", "headers", "data", ""};
-
-  PROTECT(out = Rf_mkNamed(VECSXP, names));
-
-  const uint16_t code = nng_http_res_get_status(handle->res);
-  SET_VECTOR_ELT(out, 0, Rf_ScalarInteger(code));
-
-  response = NANO_PROT(session);
-  if (response != R_NilValue && TYPEOF(response) == LGLSXP && LOGICAL(response)[0] == 1) {
-    rvec = build_all_headers(handle->res);
-    SET_VECTOR_ELT(out, 1, rvec);
-  } else if (response != R_NilValue && TYPEOF(response) == STRSXP) {
-    const R_xlen_t rlen = XLENGTH(response);
-    rvec = Rf_allocVector(VECSXP, rlen);
-    SET_VECTOR_ELT(out, 1, rvec);
-    Rf_namesgets(rvec, response);
-    const SEXP *response_p = STRING_PTR_RO(response);
-    for (R_xlen_t i = 0; i < rlen; i++) {
-      const char *r = nng_http_res_get_header(handle->res, CHAR(response_p[i]));
-      SET_VECTOR_ELT(rvec, i, r == NULL ? R_NilValue : Rf_mkString(r));
-    }
-  } else {
-    rvec = R_NilValue;
-    SET_VECTOR_ELT(out, 1, rvec);
-  }
-
-  nng_http_res_get_data(handle->res, &dat, &sz);
-
-  if (haio->mode) {
-    vec = nano_raw_char(dat, sz);
-  } else {
-    vec = Rf_allocVector(RAWSXP, sz);
-    if (dat != NULL)
-      memcpy(NANO_DATAPTR(vec), dat, sz);
-  }
-  SET_VECTOR_ELT(out, 2, vec);
-
-  UNPROTECT(1);
+  SEXP out = nano_response_list(handle->conn, NANO_PROT(session), 0, haio->mode);
+  nng_http_reset(handle->conn);
   return out;
+
+  fail:
+  nano_handle_close_conn(handle);
+  return mk_error_ncurl(xc);
 
 }
 
@@ -760,14 +759,54 @@ SEXP rnng_ncurl_session_close(SEXP session) {
     Rf_error("`session` is not a valid or active ncurlSession");
 
   nano_aio *haio = (nano_aio *) NANO_PTR(session);
+  nano_handle *handle = (nano_handle *) haio->next;
 
-  if (haio->data == NULL)
-    ERROR_RET(7);
+  if (handle->closed)
+    ERROR_RET(NNG_ECLOSED);
 
-  nng_http_conn_close((nng_http_conn *) haio->data);
-  haio->data = NULL;
+  nano_handle_close_conn(handle);
+  handle->closed = 1;
   Rf_setAttrib(session, nano_StateSymbol, Rf_mkString("closed"));
 
   return nano_success;
+
+}
+
+// native test harness: HTTP client creation alone, without any DNS lookup
+SEXP nano_http_client_probe(SEXP url) {
+
+  nng_url *up = NULL;
+  nng_http_client *cli = NULL;
+  int xc;
+  if ((xc = nng_url_parse(&up, CHAR(STRING_ELT(url, 0)))) == 0 &&
+      (xc = nng_http_client_alloc(&cli, up)) == 0)
+    nng_http_client_free(cli);
+  nng_url_free(up);
+  return Rf_ScalarInteger(xc);
+
+}
+
+// native test harness: edits a session's template between transactions; NULL
+// list elements leave the corresponding field unchanged
+SEXP nano_http_session_edit(SEXP session, SEXP fields) {
+
+  if (NANO_PTR_CHECK(session, nano_StatusSymbol) || TYPEOF(fields) != VECSXP || XLENGTH(fields) < 4)
+    return R_NilValue;
+
+  nano_aio *haio = (nano_aio *) NANO_PTR(session);
+  nano_http_tmpl *t = &((nano_handle *) haio->next)->tmpl;
+  const SEXP *f = VECTOR_PTR_RO(fields);
+  int xc = 0;
+
+  if (f[0] != R_NilValue)
+    xc = nano_tmpl_set_uri(t, CHAR(STRING_ELT(f[0], 0)), NULL);
+  if (xc == 0 && f[1] != R_NilValue)
+    xc = nano_tmpl_set_method(t, f[1]);
+  if (xc == 0 && f[2] != R_NilValue)
+    xc = nano_tmpl_set_headers(t, f[2]);
+  if (xc == 0 && f[3] != R_NilValue)
+    xc = nano_tmpl_set_body(t, f[3]);
+
+  return Rf_ScalarInteger(xc);
 
 }

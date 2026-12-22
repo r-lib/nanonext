@@ -10,6 +10,7 @@
 #ifndef CORE_DEVICE_H
 #define CORE_DEVICE_H
 
+#include "defs.h"
 extern void nni_device(nni_aio *aio, nni_sock *, nni_sock *);
 
 #endif

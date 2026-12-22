@@ -1,5 +1,5 @@
 //
-// Copyright 2018 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -11,7 +11,6 @@
 #ifndef PLATFORM_POSIX_AIO_H
 #define PLATFORM_POSIX_AIO_H
 
-#include "core/nng_impl.h"
 #include "posix_pollq.h"
 
 #include <sys/stat.h>
@@ -30,7 +29,7 @@ extern int  nni_posix_pipedesc_sockname(nni_posix_pipedesc *, nni_sockaddr *);
 extern int  nni_posix_pipedesc_set_nodelay(nni_posix_pipedesc *, bool);
 extern int  nni_posix_pipedesc_set_keepalive(nni_posix_pipedesc *, bool);
 extern int  nni_posix_pipedesc_get_peerid(
-     nni_posix_pipedesc *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
+    nni_posix_pipedesc *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 
 extern int  nni_posix_epdesc_init(nni_posix_epdesc **, int);
 extern void nni_posix_epdesc_set_local(nni_posix_epdesc *, void *, size_t);

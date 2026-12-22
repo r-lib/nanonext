@@ -8,13 +8,11 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include <stdlib.h>
-#include <string.h>
-
-#include "core/nng_impl.h"
+#include "list.h"
+#include "defs.h"
 
 #define NODE(list, item) \
-	(nni_list_node *) (void *)(((char *) item) + list->ll_offset)
+	(nni_list_node *) (void *) (((char *) item) + list->ll_offset)
 #define ITEM(list, node) (void *) (((char *) node) - list->ll_offset)
 
 void

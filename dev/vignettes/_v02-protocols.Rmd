@@ -184,7 +184,7 @@ close(c2)
 
 ```
 
-While the device runs, its `$result` is 'unresolved' (logical NA). Stop it with `stop_aio()`, or by closing either Socket, and the result resolves to an 'errorValue'.
+While the device runs, its `$result` is 'unresolved' (logical NA), and it owns both Sockets. Stop it with `stop_aio()`: this closes both Sockets, and the result resolves to an 'errorValue'.
 
 ```{r}
 #| label: device2
@@ -192,8 +192,5 @@ d$result
 
 stop_aio(d)
 d$result
-
-close(front)
-close(back)
 
 ```

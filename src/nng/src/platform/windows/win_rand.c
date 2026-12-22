@@ -23,7 +23,7 @@ nni_random(void)
 	unsigned val;
 
 	rand_s(&val);
-	return ((uint32_t)val);
+	return ((uint32_t) val);
 }
 
 #endif

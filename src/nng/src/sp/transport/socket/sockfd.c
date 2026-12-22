@@ -1,5 +1,5 @@
 //
-// Copyright 2023 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2019 Devolutions <info@devolutions.net>
 //
@@ -12,35 +12,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/defs.h"
 #include "core/nng_impl.h"
 
 typedef struct sfd_tran_pipe sfd_tran_pipe;
 typedef struct sfd_tran_ep   sfd_tran_ep;
 
 struct sfd_tran_pipe {
-	nng_stream     *conn;
-	nni_pipe       *npipe;
-	uint16_t        peer;
-	uint16_t        proto;
-	size_t          rcvmax;
-	bool            closed;
-	nni_list_node   node;
-	sfd_tran_ep    *ep;
-	nni_atomic_flag reaped;
-	nni_reap_node   reap;
-	uint8_t         txlen[sizeof(uint64_t)];
-	uint8_t         rxlen[sizeof(uint64_t)];
-	size_t          gottxhead;
-	size_t          gotrxhead;
-	size_t          wanttxhead;
-	size_t          wantrxhead;
-	nni_list        recvq;
-	nni_list        sendq;
-	nni_aio         txaio;
-	nni_aio         rxaio;
-	nni_aio         negoaio;
-	nni_msg        *rxmsg;
-	nni_mtx         mtx;
+	nng_stream   *conn;
+	nni_pipe     *npipe;
+	uint16_t      peer;
+	uint16_t      proto;
+	size_t        rcvmax;
+	bool          closed;
+	nni_list_node node;
+	sfd_tran_ep  *ep;
+	uint8_t       txlen[sizeof(uint64_t)];
+	uint8_t       rxlen[sizeof(uint64_t)];
+	size_t        gottxhead;
+	size_t        gotrxhead;
+	size_t        wanttxhead;
+	size_t        wantrxhead;
+	nni_list      recvq;
+	nni_list      sendq;
+	nni_aio       txaio;
+	nni_aio       rxaio;
+	nni_aio       negoaio;
+	nni_msg      *rxmsg;
+	nni_mtx       mtx;
 };
 
 struct sfd_tran_ep {
@@ -51,14 +50,11 @@ struct sfd_tran_ep {
 	bool                 started;
 	bool                 closed;
 	nng_sockaddr         src;
-	int                  refcnt;
 	nni_aio             *useraio;
-	nni_aio             *connaio;
-	nni_aio             *timeaio;
-	nni_list             busypipes;
+	nni_aio              connaio;
 	nni_list             waitpipes;
 	nni_list             negopipes;
-	nni_reap_node        reap;
+	nni_listener        *nlistener;
 	nng_stream_listener *listener;
 
 #ifdef NNG_ENABLE_STATS
@@ -72,17 +68,6 @@ static void sfd_tran_pipe_send_cb(void *);
 static void sfd_tran_pipe_recv_cb(void *);
 static void sfd_tran_pipe_nego_cb(void *);
 static void sfd_tran_ep_fini(void *);
-static void sfd_tran_pipe_fini(void *);
-
-static nni_reap_list sfd_tran_ep_reap_list = {
-	.rl_offset = offsetof(sfd_tran_ep, reap),
-	.rl_func   = sfd_tran_ep_fini,
-};
-
-static nni_reap_list sfd_tran_pipe_reap_list = {
-	.rl_offset = offsetof(sfd_tran_pipe, reap),
-	.rl_func   = sfd_tran_pipe_fini,
-};
 
 static void
 sfd_tran_init(void)
@@ -113,11 +98,29 @@ sfd_tran_pipe_close(void *arg)
 static void
 sfd_tran_pipe_stop(void *arg)
 {
-	sfd_tran_pipe *p = arg;
+	sfd_tran_pipe *p  = arg;
+	sfd_tran_ep   *ep = p->ep;
 
 	nni_aio_stop(&p->rxaio);
 	nni_aio_stop(&p->txaio);
 	nni_aio_stop(&p->negoaio);
+	nni_mtx_lock(&ep->mtx);
+	nni_list_node_remove(&p->node);
+	nni_mtx_unlock(&ep->mtx);
+}
+
+static const nng_sockaddr *
+sfd_tran_pipe_peer_addr(void *arg)
+{
+	sfd_tran_pipe *p = arg;
+	return (nng_stream_peer_addr(p->conn));
+}
+
+static const nng_sockaddr *
+sfd_tran_pipe_self_addr(void *arg)
+{
+	sfd_tran_pipe *p = arg;
+	return (nng_stream_self_addr(p->conn));
 }
 
 static int
@@ -125,6 +128,12 @@ sfd_tran_pipe_init(void *arg, nni_pipe *npipe)
 {
 	sfd_tran_pipe *p = arg;
 	p->npipe         = npipe;
+	nni_mtx_init(&p->mtx);
+	nni_aio_init(&p->txaio, sfd_tran_pipe_send_cb, p);
+	nni_aio_init(&p->rxaio, sfd_tran_pipe_recv_cb, p);
+	nni_aio_init(&p->negoaio, sfd_tran_pipe_nego_cb, p);
+	nni_aio_list_init(&p->recvq);
+	nni_aio_list_init(&p->sendq);
 
 	return (0);
 }
@@ -133,18 +142,6 @@ static void
 sfd_tran_pipe_fini(void *arg)
 {
 	sfd_tran_pipe *p = arg;
-	sfd_tran_ep   *ep;
-
-	sfd_tran_pipe_stop(p);
-	if ((ep = p->ep) != NULL) {
-		nni_mtx_lock(&ep->mtx);
-		nni_list_node_remove(&p->node);
-		ep->refcnt--;
-		if (ep->fini && (ep->refcnt == 0)) {
-			nni_reap(&sfd_tran_ep_reap_list, ep);
-		}
-		nni_mtx_unlock(&ep->mtx);
-	}
 
 	nni_aio_fini(&p->rxaio);
 	nni_aio_fini(&p->txaio);
@@ -152,39 +149,6 @@ sfd_tran_pipe_fini(void *arg)
 	nng_stream_free(p->conn);
 	nni_msg_free(p->rxmsg);
 	nni_mtx_fini(&p->mtx);
-	NNI_FREE_STRUCT(p);
-}
-
-static void
-sfd_tran_pipe_reap(sfd_tran_pipe *p)
-{
-	if (!nni_atomic_flag_test_and_set(&p->reaped)) {
-		if (p->conn != NULL) {
-			nng_stream_close(p->conn);
-		}
-		nni_reap(&sfd_tran_pipe_reap_list, p);
-	}
-}
-
-static int
-sfd_tran_pipe_alloc(sfd_tran_pipe **pipep)
-{
-	sfd_tran_pipe *p;
-
-	if ((p = NNI_ALLOC_STRUCT(p)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_mtx_init(&p->mtx);
-	nni_aio_init(&p->txaio, sfd_tran_pipe_send_cb, p);
-	nni_aio_init(&p->rxaio, sfd_tran_pipe_recv_cb, p);
-	nni_aio_init(&p->negoaio, sfd_tran_pipe_nego_cb, p);
-	nni_aio_list_init(&p->recvq);
-	nni_aio_list_init(&p->sendq);
-	nni_atomic_flag_reset(&p->reaped);
-
-	*pipep = p;
-
-	return (0);
 }
 
 static void
@@ -198,10 +162,9 @@ sfd_tran_ep_match(sfd_tran_ep *ep)
 		return;
 	}
 	nni_list_remove(&ep->waitpipes, p);
-	nni_list_append(&ep->busypipes, p);
 	ep->useraio = NULL;
 	p->rcvmax   = ep->rcvmax;
-	nni_aio_set_output(aio, 0, p);
+	nni_aio_set_output(aio, 0, p->npipe);
 	nni_aio_finish(aio, 0, 0);
 }
 
@@ -212,11 +175,14 @@ sfd_tran_pipe_nego_cb(void *arg)
 	sfd_tran_ep   *ep  = p->ep;
 	nni_aio       *aio = &p->negoaio;
 	nni_aio       *uaio;
-	int            rv;
+	nng_err        rv;
 
 	nni_mtx_lock(&ep->mtx);
-
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if (ep->closed) {
+		rv = NNG_ECLOSED;
+		goto error;
+	}
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		goto error;
 	}
 
@@ -272,14 +238,15 @@ error:
 		nni_aio_finish_error(uaio, rv);
 	}
 	nni_mtx_unlock(&ep->mtx);
-	sfd_tran_pipe_reap(p);
+	nni_pipe_close(p->npipe);
+	nni_pipe_rele(p->npipe);
 }
 
 static void
 sfd_tran_pipe_send_cb(void *arg)
 {
 	sfd_tran_pipe *p = arg;
-	int            rv;
+	nng_err        rv;
 	nni_aio       *aio;
 	size_t         n;
 	nni_msg       *msg;
@@ -288,7 +255,7 @@ sfd_tran_pipe_send_cb(void *arg)
 	nni_mtx_lock(&p->mtx);
 	aio = nni_list_first(&p->sendq);
 
-	if ((rv = nni_aio_result(txaio)) != 0) {
+	if ((rv = nni_aio_result(txaio)) != NNG_OK) {
 		nni_pipe_bump_error(p->npipe, rv);
 		nni_aio_list_remove(aio);
 		nni_mtx_unlock(&p->mtx);
@@ -322,7 +289,7 @@ sfd_tran_pipe_recv_cb(void *arg)
 {
 	sfd_tran_pipe *p = arg;
 	nni_aio       *aio;
-	int            rv;
+	nng_err        rv;
 	size_t         n;
 	nni_msg       *msg;
 	nni_aio       *rxaio = &p->rxaio;
@@ -330,7 +297,7 @@ sfd_tran_pipe_recv_cb(void *arg)
 	nni_mtx_lock(&p->mtx);
 	aio = nni_list_first(&p->recvq);
 
-	if ((rv = nni_aio_result(rxaio)) != 0) {
+	if ((rv = nni_aio_result(rxaio)) != NNG_OK) {
 		goto recv_error;
 	}
 
@@ -350,6 +317,11 @@ sfd_tran_pipe_recv_cb(void *arg)
 	if (p->rxmsg == NULL) {
 		uint64_t len;
 		NNI_GET64(p->rxlen, len);
+
+		if (!nni_msg_size_valid(len)) {
+			rv = NNG_EMSGSIZE;
+			goto recv_error;
+		}
 
 		if ((len > p->rcvmax) && (p->rcvmax > 0)) {
 			rv = NNG_EMSGSIZE;
@@ -381,8 +353,7 @@ sfd_tran_pipe_recv_cb(void *arg)
 	sfd_tran_pipe_recv_start(p);
 	nni_mtx_unlock(&p->mtx);
 
-	nni_aio_set_msg(aio, msg);
-	nni_aio_finish_sync(aio, 0, n);
+	nni_aio_finish_msg_sync(aio, msg);
 	return;
 
 recv_error:
@@ -397,7 +368,7 @@ recv_error:
 }
 
 static void
-sfd_tran_pipe_send_cancel(nni_aio *aio, void *arg, int rv)
+sfd_tran_pipe_send_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	sfd_tran_pipe *p = arg;
 
@@ -467,17 +438,10 @@ static void
 sfd_tran_pipe_send(void *arg, nni_aio *aio)
 {
 	sfd_tran_pipe *p = arg;
-	int            rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		nni_msg_free(nni_aio_get_msg(aio));
-		nni_aio_set_msg(aio, NULL);
-		return;
-	}
 	nni_mtx_lock(&p->mtx);
-	if ((rv = nni_aio_schedule(aio, sfd_tran_pipe_send_cancel, p)) != 0) {
+	if (!nni_aio_start(aio, sfd_tran_pipe_send_cancel, p)) {
 		nni_mtx_unlock(&p->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	nni_list_append(&p->sendq, aio);
@@ -488,7 +452,7 @@ sfd_tran_pipe_send(void *arg, nni_aio *aio)
 }
 
 static void
-sfd_tran_pipe_recv_cancel(nni_aio *aio, void *arg, int rv)
+sfd_tran_pipe_recv_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	sfd_tran_pipe *p = arg;
 
@@ -538,15 +502,10 @@ static void
 sfd_tran_pipe_recv(void *arg, nni_aio *aio)
 {
 	sfd_tran_pipe *p = arg;
-	int            rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
 	nni_mtx_lock(&p->mtx);
-	if ((rv = nni_aio_schedule(aio, sfd_tran_pipe_recv_cancel, p)) != 0) {
+	if (!nni_aio_start(aio, sfd_tran_pipe_recv_cancel, p)) {
 		nni_mtx_unlock(&p->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
@@ -565,7 +524,7 @@ sfd_tran_pipe_peer(void *arg)
 	return (p->peer);
 }
 
-static int
+static nng_err
 sfd_tran_pipe_getopt(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
@@ -577,8 +536,6 @@ static void
 sfd_tran_pipe_start(sfd_tran_pipe *p, nng_stream *conn, sfd_tran_ep *ep)
 {
 	nni_iov iov;
-
-	ep->refcnt++;
 
 	p->conn  = conn;
 	p->ep    = ep;
@@ -610,20 +567,12 @@ sfd_tran_ep_fini(void *arg)
 	sfd_tran_ep *ep = arg;
 
 	nni_mtx_lock(&ep->mtx);
-	ep->fini = true;
-	if (ep->refcnt != 0) {
-		nni_mtx_unlock(&ep->mtx);
-		return;
-	}
 	nni_mtx_unlock(&ep->mtx);
-	nni_aio_stop(ep->timeaio);
-	nni_aio_stop(ep->connaio);
+	nni_aio_stop(&ep->connaio);
 	nng_stream_listener_free(ep->listener);
-	nni_aio_free(ep->timeaio);
-	nni_aio_free(ep->connaio);
+	nni_aio_fini(&ep->connaio);
 
 	nni_mtx_fini(&ep->mtx);
-	NNI_FREE_STRUCT(ep);
 }
 
 static void
@@ -632,10 +581,10 @@ sfd_tran_ep_close(void *arg)
 	sfd_tran_ep   *ep = arg;
 	sfd_tran_pipe *p;
 
+	nni_aio_close(&ep->connaio);
 	nni_mtx_lock(&ep->mtx);
 
 	ep->closed = true;
-	nni_aio_close(ep->timeaio);
 	if (ep->listener != NULL) {
 		nng_stream_listener_close(ep->listener);
 	}
@@ -643,10 +592,8 @@ sfd_tran_ep_close(void *arg)
 		sfd_tran_pipe_close(p);
 	}
 	NNI_LIST_FOREACH (&ep->waitpipes, p) {
-		sfd_tran_pipe_close(p);
-	}
-	NNI_LIST_FOREACH (&ep->busypipes, p) {
-		sfd_tran_pipe_close(p);
+		nni_pipe_close(p->npipe);
+		nni_pipe_rele(p->npipe);
 	}
 	if (ep->useraio != NULL) {
 		nni_aio_finish_error(ep->useraio, NNG_ECLOSED);
@@ -657,43 +604,40 @@ sfd_tran_ep_close(void *arg)
 }
 
 static void
-sfd_tran_timer_cb(void *arg)
+sfd_tran_ep_stop(void *arg)
 {
 	sfd_tran_ep *ep = arg;
-	if (nni_aio_result(ep->timeaio) == 0) {
-		nng_stream_listener_accept(ep->listener, ep->connaio);
-	}
+
+	nni_aio_stop(&ep->connaio);
 }
 
 static void
 sfd_tran_accept_cb(void *arg)
 {
 	sfd_tran_ep   *ep  = arg;
-	nni_aio       *aio = ep->connaio;
+	nni_aio       *aio = &ep->connaio;
 	sfd_tran_pipe *p;
-	int            rv;
+	nng_err        rv;
 	nng_stream    *conn;
 
 	nni_mtx_lock(&ep->mtx);
 
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		goto error;
 	}
 
 	conn = nni_aio_get_output(aio, 0);
-	if ((rv = sfd_tran_pipe_alloc(&p)) != 0) {
-		nng_stream_free(conn);
-		goto error;
-	}
-
 	if (ep->closed) {
-		sfd_tran_pipe_fini(p);
 		nng_stream_free(conn);
 		rv = NNG_ECLOSED;
 		goto error;
 	}
+	if ((rv = nni_pipe_alloc_listener((void **) &p, ep->nlistener)) != 0) {
+		nng_stream_free(conn);
+		goto error;
+	}
 	sfd_tran_pipe_start(p, conn, ep);
-	nng_stream_listener_accept(ep->listener, ep->connaio);
+	nng_stream_listener_accept(ep->listener, &ep->connaio);
 	nni_mtx_unlock(&ep->mtx);
 	return;
 
@@ -702,35 +646,24 @@ error:
 		ep->useraio = NULL;
 		nni_aio_finish_error(aio, rv);
 	}
-	switch (rv) {
-
-	case NNG_ENOMEM:
-	case NNG_ENOFILES:
-		nng_sleep_aio(10, ep->timeaio);
-		break;
-
-	default:
-		if (!ep->closed) {
-			nng_stream_listener_accept(ep->listener, ep->connaio);
-		}
-		break;
+	if (!ep->closed && rv != NNG_ESTOPPED) {
+		nng_stream_listener_accept(ep->listener, &ep->connaio);
 	}
 	nni_mtx_unlock(&ep->mtx);
 }
 
-static int
-sfd_tran_ep_init(sfd_tran_ep **epp, nng_url *url, nni_sock *sock)
+static nng_err
+sfd_tran_listener_init(void *arg, nng_url *url, nni_listener *nlistener)
 {
-	sfd_tran_ep *ep;
-	NNI_ARG_UNUSED(url);
+	sfd_tran_ep *ep = arg;
+	nng_err      rv;
+	nni_sock    *sock = nni_listener_sock(nlistener);
 
-	if ((ep = NNI_ALLOC_STRUCT(ep)) == NULL) {
-		return (NNG_ENOMEM);
-	}
+	ep->nlistener = nlistener;
 	nni_mtx_init(&ep->mtx);
-	NNI_LIST_INIT(&ep->busypipes, sfd_tran_pipe, node);
 	NNI_LIST_INIT(&ep->waitpipes, sfd_tran_pipe, node);
 	NNI_LIST_INIT(&ep->negopipes, sfd_tran_pipe, node);
+	nni_aio_init(&ep->connaio, sfd_tran_accept_cb, ep);
 
 	ep->proto = nni_sock_proto_id(sock);
 
@@ -745,53 +678,27 @@ sfd_tran_ep_init(sfd_tran_ep **epp, nng_url *url, nni_sock *sock)
 	nni_stat_init(&ep->st_rcv_max, &rcv_max_info);
 #endif
 
-	*epp = ep;
-	return (0);
-}
-
-static int
-sfd_tran_dialer_init(void **dp, nng_url *url, nni_dialer *ndialer)
-{
-	NNI_ARG_UNUSED(dp);
-	NNI_ARG_UNUSED(url);
-	NNI_ARG_UNUSED(ndialer);
-	return (NNG_ENOTSUP);
-}
-
-static int
-sfd_tran_listener_init(void **lp, nng_url *url, nni_listener *nlistener)
-{
-	sfd_tran_ep *ep;
-	int          rv;
-	nni_sock    *sock = nni_listener_sock(nlistener);
-
-	if ((strlen(url->u_host) != 0) || (strlen(url->u_path) != 0) ||
+	if ((url->u_hostname != NULL) || (strlen(url->u_path) != 0) ||
 	    (url->u_fragment != NULL) || (url->u_userinfo != NULL) ||
 	    (url->u_query != NULL)) {
 		return (NNG_EADDRINVAL);
 	}
 
-	if ((rv = sfd_tran_ep_init(&ep, url, sock)) != 0) {
-		return (rv);
-	}
-
-	if (((rv = nni_aio_alloc(&ep->connaio, sfd_tran_accept_cb, ep)) !=
-	        0) ||
-	    ((rv = nni_aio_alloc(&ep->timeaio, sfd_tran_timer_cb, ep)) != 0) ||
-	    ((rv = nng_stream_listener_alloc_url(&ep->listener, url)) != 0)) {
+	if ((rv = nng_stream_listener_alloc_url(&ep->listener, url)) !=
+	    NNG_OK) {
 		sfd_tran_ep_fini(ep);
 		return (rv);
 	}
+
 #ifdef NNG_ENABLE_STATS
 	nni_listener_add_stat(nlistener, &ep->st_rcv_max);
 #endif
 
-	*lp = ep;
-	return (0);
+	return (NNG_OK);
 }
 
 static void
-sfd_tran_ep_cancel(nni_aio *aio, void *arg, int rv)
+sfd_tran_ep_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	sfd_tran_ep *ep = arg;
 	nni_mtx_lock(&ep->mtx);
@@ -802,11 +709,11 @@ sfd_tran_ep_cancel(nni_aio *aio, void *arg, int rv)
 	nni_mtx_unlock(&ep->mtx);
 }
 
-static int
+static nng_err
 sfd_tran_ep_get_recvmaxsz(void *arg, void *v, size_t *szp, nni_opt_type t)
 {
 	sfd_tran_ep *ep = arg;
-	int          rv;
+	nng_err      rv;
 
 	nni_mtx_lock(&ep->mtx);
 	rv = nni_copyout_size(ep->rcvmax, v, szp, t);
@@ -814,13 +721,14 @@ sfd_tran_ep_get_recvmaxsz(void *arg, void *v, size_t *szp, nni_opt_type t)
 	return (rv);
 }
 
-static int
+static nng_err
 sfd_tran_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_opt_type t)
 {
 	sfd_tran_ep *ep = arg;
 	size_t       val;
-	int          rv;
-	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAXSZ, t)) == 0) {
+	nng_err      rv;
+	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAX_RECVMAXSZ, t)) ==
+	    NNG_OK) {
 		nni_mtx_lock(&ep->mtx);
 		ep->rcvmax = val;
 		nni_mtx_unlock(&ep->mtx);
@@ -831,10 +739,11 @@ sfd_tran_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_opt_type t)
 	return (rv);
 }
 
-static int
-sfd_tran_ep_bind(void *arg)
+static nng_err
+sfd_tran_ep_bind(void *arg, nng_url *url)
 {
 	sfd_tran_ep *ep = arg;
+	NNI_ARG_UNUSED(url);
 	return (nng_stream_listener_listen(ep->listener));
 }
 
@@ -842,11 +751,7 @@ static void
 sfd_tran_ep_accept(void *arg, nni_aio *aio)
 {
 	sfd_tran_ep *ep = arg;
-	int          rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
 	nni_mtx_lock(&ep->mtx);
 	if (ep->closed) {
 		nni_mtx_unlock(&ep->mtx);
@@ -858,30 +763,39 @@ sfd_tran_ep_accept(void *arg, nni_aio *aio)
 		nni_aio_finish_error(aio, NNG_EBUSY);
 		return;
 	}
-	if ((rv = nni_aio_schedule(aio, sfd_tran_ep_cancel, ep)) != 0) {
+	if (!nni_aio_start(aio, sfd_tran_ep_cancel, ep)) {
 		nni_mtx_unlock(&ep->mtx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	ep->useraio = aio;
 	if (!ep->started) {
 		ep->started = true;
-		nng_stream_listener_accept(ep->listener, ep->connaio);
+		nng_stream_listener_accept(ep->listener, &ep->connaio);
 	} else {
 		sfd_tran_ep_match(ep);
 	}
 	nni_mtx_unlock(&ep->mtx);
 }
 
+static size_t
+sfd_tran_pipe_size(void)
+{
+	return (sizeof(sfd_tran_pipe));
+}
+
 static nni_sp_pipe_ops sfd_tran_pipe_ops = {
-	.p_init   = sfd_tran_pipe_init,
-	.p_fini   = sfd_tran_pipe_fini,
-	.p_stop   = sfd_tran_pipe_stop,
-	.p_send   = sfd_tran_pipe_send,
-	.p_recv   = sfd_tran_pipe_recv,
-	.p_close  = sfd_tran_pipe_close,
-	.p_peer   = sfd_tran_pipe_peer,
-	.p_getopt = sfd_tran_pipe_getopt,
+	.p_size      = sfd_tran_pipe_size,
+	.p_init      = sfd_tran_pipe_init,
+	.p_fini      = sfd_tran_pipe_fini,
+	.p_stop      = sfd_tran_pipe_stop,
+	.p_send      = sfd_tran_pipe_send,
+	.p_recv      = sfd_tran_pipe_recv,
+	.p_close     = sfd_tran_pipe_close,
+	.p_peer      = sfd_tran_pipe_peer,
+	.p_getopt    = sfd_tran_pipe_getopt,
+	.p_peer_addr = sfd_tran_pipe_peer_addr,
+	.p_self_addr = sfd_tran_pipe_self_addr,
+
 };
 
 static const nni_option sfd_tran_ep_opts[] = {
@@ -895,12 +809,12 @@ static const nni_option sfd_tran_ep_opts[] = {
 	},
 };
 
-static int
+static nng_err
 sfd_tran_listener_getopt(
     void *arg, const char *name, void *buf, size_t *szp, nni_type t)
 {
 	sfd_tran_ep *ep = arg;
-	int          rv;
+	nng_err      rv;
 
 	rv = nni_stream_listener_get(ep->listener, name, buf, szp, t);
 	if (rv == NNG_ENOTSUP) {
@@ -909,12 +823,12 @@ sfd_tran_listener_getopt(
 	return (rv);
 }
 
-static int
+static nng_err
 sfd_tran_listener_setopt(
     void *arg, const char *name, const void *buf, size_t sz, nni_type t)
 {
 	sfd_tran_ep *ep = arg;
-	int          rv;
+	nng_err      rv;
 
 	rv = nni_stream_listener_set(ep->listener, name, buf, sz, t);
 	if (rv == NNG_ENOTSUP) {
@@ -923,28 +837,21 @@ sfd_tran_listener_setopt(
 	return (rv);
 }
 
-static nni_sp_dialer_ops sfd_tran_dialer_ops = {
-	.d_init    = sfd_tran_dialer_init,
-	.d_fini    = NULL,
-	.d_connect = NULL,
-	.d_close   = NULL,
-	.d_getopt  = NULL,
-	.d_setopt  = NULL,
-};
-
 static nni_sp_listener_ops sfd_tran_listener_ops = {
+	.l_size   = sizeof(sfd_tran_ep),
 	.l_init   = sfd_tran_listener_init,
 	.l_fini   = sfd_tran_ep_fini,
 	.l_bind   = sfd_tran_ep_bind,
 	.l_accept = sfd_tran_ep_accept,
 	.l_close  = sfd_tran_ep_close,
+	.l_stop   = sfd_tran_ep_stop,
 	.l_getopt = sfd_tran_listener_getopt,
 	.l_setopt = sfd_tran_listener_setopt,
 };
 
 static nni_sp_tran sfd_tran = {
 	.tran_scheme   = "socket",
-	.tran_dialer   = &sfd_tran_dialer_ops,
+	.tran_dialer   = NULL,
 	.tran_listener = &sfd_tran_listener_ops,
 	.tran_pipe     = &sfd_tran_pipe_ops,
 	.tran_init     = sfd_tran_init,

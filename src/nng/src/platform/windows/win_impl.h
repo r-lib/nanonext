@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -35,30 +35,12 @@ struct nni_plat_mtx {
 	SRWLOCK srl;
 };
 
-#define NNI_MTX_INITIALIZER  \
-	{                    \
-		SRWLOCK_INIT \
-	}
-
-struct nni_rwlock {
-	SRWLOCK rwl;
-	BOOLEAN exclusive;
-};
-
-#define NNI_RWLOCK_INITIALIZER \
-	{                      \
-		SRWLOCK_INIT   \
-	}
+#define NNI_MTX_INITIALIZER { SRWLOCK_INIT }
 
 struct nni_plat_cv {
 	CONDITION_VARIABLE cv;
 	PSRWLOCK           srl;
 };
-
-#define NNI_CV_INITIALIZER(mxp)                                    \
-	{                                                          \
-		.srl = (void *) mxp, .cv = CONDITION_VARIABLE_INIT \
-	}
 
 struct nni_atomic_flag {
 	LONG f;
@@ -91,15 +73,11 @@ struct nni_win_io {
 	nni_win_io_cb cb;
 };
 
-struct nni_plat_flock {
-	HANDLE h;
-};
-
 extern int nni_win_error(int);
 
 extern int nni_win_tcp_conn_init(nni_tcp_conn **, SOCKET);
 
-extern int  nni_win_io_sysinit(void);
+extern int  nni_win_io_sysinit(nng_init_params *params);
 extern void nni_win_io_sysfini(void);
 
 extern int  nni_win_ipc_sysinit(void);
@@ -111,14 +89,14 @@ extern void nni_win_tcp_sysfini(void);
 extern int  nni_win_udp_sysinit(void);
 extern void nni_win_udp_sysfini(void);
 
-extern int  nni_win_resolv_sysinit(void);
+extern int  nni_win_resolv_sysinit(nng_init_params *);
 extern void nni_win_resolv_sysfini(void);
 
 extern void nni_win_io_init(nni_win_io *, nni_win_io_cb, void *);
 
 extern int nni_win_io_register(HANDLE);
 
-extern int nni_win_sockaddr2nn(nni_sockaddr *, const SOCKADDR_STORAGE *);
+extern int nni_win_sockaddr2nn(nni_sockaddr *, const void *, size_t);
 extern int nni_win_nn2sockaddr(SOCKADDR_STORAGE *, const nni_sockaddr *);
 
 #define NNG_PLATFORM_DIR_SEP "\\"

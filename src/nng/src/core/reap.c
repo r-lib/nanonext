@@ -1,5 +1,5 @@
 //
-// Copyright 2021 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2017 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,19 +8,17 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
-
 #include "reap.h"
-
-#include <stdbool.h>
+#include "defs.h"
+#include "thread.h"
 
 static nni_reap_list *reap_list = NULL;
 static nni_thr        reap_thr;
 static bool           reap_exit = false;
-static nni_mtx        reap_mtx = NNI_MTX_INITIALIZER;
 static bool           reap_empty;
-static nni_cv         reap_work_cv = NNI_CV_INITIALIZER(&reap_mtx);
-static nni_cv         reap_empty_cv = NNI_CV_INITIALIZER(&reap_mtx);
+static nni_mtx        reap_mtx;
+static nni_cv         reap_work_cv;
+static nni_cv         reap_empty_cv;
 
 static void
 reap_worker(void *unused)
@@ -87,14 +85,17 @@ nni_reap(nni_reap_list *rl, void *item)
 	nni_mtx_unlock(&reap_mtx);
 }
 
-void
-nni_reap_drain(void)
+bool
+nni_reap_sys_drain(void)
 {
+	bool result = false;
 	nni_mtx_lock(&reap_mtx);
 	while (!reap_empty) {
+		result = true;
 		nni_cv_wait(&reap_empty_cv);
 	}
 	nni_mtx_unlock(&reap_mtx);
+	return (result);
 }
 
 int
@@ -102,7 +103,15 @@ nni_reap_sys_init(void)
 {
 	int rv;
 
+	reap_exit  = false;
+	reap_empty = true;
+	nni_mtx_init(&reap_mtx);
+	nni_cv_init(&reap_work_cv, &reap_mtx);
+	nni_cv_init(&reap_empty_cv, &reap_mtx);
 	if ((rv = nni_thr_init(&reap_thr, reap_worker, NULL)) != 0) {
+		nni_cv_fini(&reap_empty_cv);
+		nni_cv_fini(&reap_work_cv);
+		nni_mtx_fini(&reap_mtx);
 		return (rv);
 	}
 	nni_thr_run(&reap_thr);
@@ -117,5 +126,9 @@ nni_reap_sys_fini(void)
 	nni_cv_wake1(&reap_work_cv);
 	nni_mtx_unlock(&reap_mtx);
 	nni_thr_fini(&reap_thr);
+
+	nni_cv_fini(&reap_work_cv);
+	nni_cv_fini(&reap_empty_cv);
+	nni_mtx_fini(&reap_mtx);
 
 }

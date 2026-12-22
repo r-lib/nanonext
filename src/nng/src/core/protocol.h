@@ -1,5 +1,5 @@
 //
-// Copyright 2021 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -11,7 +11,7 @@
 #ifndef CORE_PROTOCOL_H
 #define CORE_PROTOCOL_H
 
-#include "core/options.h"
+#include "options.h"
 
 struct nni_proto_pipe_ops {
 	size_t pipe_size;
@@ -56,6 +56,10 @@ struct nni_proto_sock_ops {
 
 	void (*sock_recv)(void *, nni_aio *);
 
+	nng_err (*sock_recv_poll_fd)(void *, int *);
+
+	nng_err (*sock_send_poll_fd)(void *, int *);
+
 	nni_option *sock_options;
 };
 
@@ -65,17 +69,13 @@ typedef struct nni_proto_id {
 } nni_proto_id;
 
 struct nni_proto {
-	uint32_t                  proto_version;
 	nni_proto_id              proto_self;
 	nni_proto_id              proto_peer;
 	uint32_t                  proto_flags;
 	const nni_proto_sock_ops *proto_sock_ops;
 	const nni_proto_pipe_ops *proto_pipe_ops;
-	const nni_proto_ctx_ops * proto_ctx_ops;
+	const nni_proto_ctx_ops  *proto_ctx_ops;
 };
-
-#define NNI_PROTOCOL_V3 0x50520003u
-#define NNI_PROTOCOL_VERSION NNI_PROTOCOL_V3
 
 #define NNI_PROTO_FLAG_RCV 1u
 #define NNI_PROTO_FLAG_SND 2u
@@ -84,6 +84,6 @@ struct nni_proto {
 
 extern int nni_proto_open(nng_socket *, const nni_proto *);
 
-#define NNI_PROTO(major, minor) (((major) *16) + (minor))
+#define NNI_PROTO(major, minor) (((major) * 16) + (minor))
 
 #endif

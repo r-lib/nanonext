@@ -32,17 +32,14 @@ nni_time_get(uint64_t *seconds, uint32_t *nanoseconds)
 	}
 	return (nni_win_error(GetLastError()));
 #else
-	// legacy MinGW (non-UCRT) lacks C11 timespec_get(); use FILETIME instead
 	FILETIME       ft;
-	ULARGE_INTEGER ui;
-	uint64_t       ticks;
+	ULARGE_INTEGER ticks;
 	GetSystemTimeAsFileTime(&ft);
-	ui.LowPart   = ft.dwLowDateTime;
-	ui.HighPart  = ft.dwHighDateTime;
-	// FILETIME is 100ns ticks since 1601-01-01; rebase to the Unix epoch
-	ticks        = ui.QuadPart - 116444736000000000ULL;
-	*seconds     = ticks / 10000000ULL;
-	*nanoseconds = (uint32_t) ((ticks % 10000000ULL) * 100);
+	ticks.LowPart  = ft.dwLowDateTime;
+	ticks.HighPart = ft.dwHighDateTime;
+	ticks.QuadPart -= 116444736000000000ULL;
+	*seconds     = ticks.QuadPart / 10000000;
+	*nanoseconds = (uint32_t) (ticks.QuadPart % 10000000) * 100;
 	return (0);
 #endif
 }

@@ -21,6 +21,12 @@ local_preserve_seed <- function(envir = parent.frame()) {
   invisible(old_seed)
 }
 
+test_hook <- function(what, x = NULL, y = NULL) .Call(nanonext:::rnng_test_hook, what, x, y)
+
+skip_if_system_nng <- function() {
+  skip_if_not(test_hook(8L), "Fix is in the bundled NNG only (tools/patch_nng.sh)")
+}
+
 local_reap <- function(x, env = parent.frame()) {
   force(x)
   defer(reap(x), env)

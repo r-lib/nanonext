@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -9,30 +9,48 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "core/options.h"
 #include "nng/nng.h"
+#include "nng_impl.h"
 #include "sockimpl.h"
 
 #include <stdio.h>
+#include <string.h>
 
-static nni_id_map pipes =
-    NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, NNI_ID_FLAG_RANDOM);
-static nni_mtx pipes_lk = NNI_MTX_INITIALIZER;
+static nni_id_map pipes    = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, true);
+static nni_mtx    pipes_lk = NNI_MTX_INITIALIZER;
 
 static void pipe_destroy(void *);
+static void pipe_reap(void *);
 
 static nni_reap_list pipe_reap_list = {
 	.rl_offset = offsetof(nni_pipe, p_reap),
-	.rl_func   = pipe_destroy,
+	.rl_func   = pipe_reap,
 };
 
 static void
 pipe_destroy(void *arg)
 {
 	nni_pipe *p = arg;
-	if (p == NULL) {
-		return;
-	}
+
+#ifdef NNG_ENABLE_STATS
+	nni_stat_unregister(&p->st_root);
+#endif
+
+	p->p_proto_ops.pipe_fini(p->p_proto_data);
+	p->p_tran_ops.p_fini(p->p_tran_data);
+
+	nni_free(p, p->p_size);
+}
+
+void
+pipe_reap(void *arg)
+{
+	nni_pipe *p = arg;
+
+	p->p_proto_ops.pipe_close(p->p_proto_data);
+
+	p->p_tran_ops.p_close(p->p_tran_data);
 
 	nni_pipe_run_cb(p, NNG_PIPE_EV_REM_POST);
 
@@ -40,56 +58,40 @@ pipe_destroy(void *arg)
 	if (p->p_id != 0) {
 		nni_id_remove(&pipes, p->p_id);
 	}
-	while (p->p_ref != 0) {
-		nni_cv_wait(&p->p_cv);
-	}
 	nni_mtx_unlock(&pipes_lk);
 
-	if (p->p_proto_data != NULL) {
-		p->p_proto_ops.pipe_stop(p->p_proto_data);
-	}
-	if ((p->p_tran_data != NULL) && (p->p_tran_ops.p_stop != NULL)) {
-		p->p_tran_ops.p_stop(p->p_tran_data);
-	}
+	p->p_proto_ops.pipe_stop(p->p_proto_data);
+	p->p_tran_ops.p_stop(p->p_tran_data);
 
-#ifdef NNG_ENABLE_STATS
-	nni_stat_unregister(&p->st_root);
-#endif
 	nni_pipe_remove(p);
 
-	if (p->p_proto_data != NULL) {
-		p->p_proto_ops.pipe_fini(p->p_proto_data);
-	}
-	if (p->p_tran_data != NULL) {
-		p->p_tran_ops.p_fini(p->p_tran_data);
-	}
-	nni_cv_fini(&p->p_cv);
-	nni_free(p, p->p_size);
+	nni_pipe_rele(p);
 }
 
-int
+nng_err
 nni_pipe_find(nni_pipe **pp, uint32_t id)
 {
 	nni_pipe *p;
 
 	nni_mtx_lock(&pipes_lk);
 	if ((p = nni_id_get(&pipes, id)) != NULL) {
-		p->p_ref++;
+		nni_refcnt_hold(&p->p_refcnt);
 		*pp = p;
 	}
 	nni_mtx_unlock(&pipes_lk);
-	return (p == NULL ? NNG_ENOENT : 0);
+	return (p == NULL ? NNG_ENOENT : NNG_OK);
 }
 
 void
 nni_pipe_rele(nni_pipe *p)
 {
-	nni_mtx_lock(&pipes_lk);
-	p->p_ref--;
-	if (p->p_ref == 0) {
-		nni_cv_wake(&p->p_cv);
-	}
-	nni_mtx_unlock(&pipes_lk);
+	nni_refcnt_rele(&p->p_refcnt);
+}
+
+void
+nni_pipe_hold(nni_pipe *p)
+{
+	nni_refcnt_hold(&p->p_refcnt);
 }
 
 uint32_t
@@ -117,14 +119,6 @@ nni_pipe_close(nni_pipe *p)
 		return;
 	}
 
-	if (p->p_proto_data != NULL) {
-		p->p_proto_ops.pipe_close(p->p_proto_data);
-	}
-
-	if (p->p_tran_data != NULL) {
-		p->p_tran_ops.p_close(p->p_tran_data);
-	}
-
 	nni_reap(&pipe_reap_list, p);
 }
 
@@ -147,10 +141,12 @@ pipe_stat_init(nni_pipe *p, nni_stat_item *item, const nni_stat_info *info)
 	nni_stat_init(item, info);
 	nni_stat_add(&p->st_root, item);
 }
+#endif
 
 static void
 pipe_stats_init(nni_pipe *p)
 {
+#ifdef NNG_ENABLE_STATS
 	static const nni_stat_info root_info = {
 		.si_name = "pipe",
 		.si_desc = "pipe statistics",
@@ -194,6 +190,16 @@ pipe_stats_init(nni_pipe *p)
 		.si_unit   = NNG_UNIT_BYTES,
 		.si_atomic = true,
 	};
+	static const nni_stat_info dialer_info = {
+		.si_name = "dialer",
+		.si_desc = "dialer for pipe",
+		.si_type = NNG_STAT_ID,
+	};
+	static const nni_stat_info listener_info = {
+		.si_name = "listener",
+		.si_desc = "listener for pipe",
+		.si_type = NNG_STAT_ID,
+	};
 
 	nni_stat_init(&p->st_root, &root_info);
 	pipe_stat_init(p, &p->st_id, &id_info);
@@ -206,54 +212,75 @@ pipe_stats_init(nni_pipe *p)
 	nni_stat_set_id(&p->st_root, (int) p->p_id);
 	nni_stat_set_id(&p->st_id, (int) p->p_id);
 	nni_stat_set_id(&p->st_sock_id, (int) nni_sock_id(p->p_sock));
-}
+
+	if (p->p_dialer) {
+		NNI_ASSERT(p->p_listener == NULL);
+		pipe_stat_init(p, &p->st_ep_id, &dialer_info);
+		nni_stat_set_id(
+		    &p->st_ep_id, (int) nni_dialer_id(p->p_dialer));
+	}
+	if (p->p_listener) {
+		pipe_stat_init(p, &p->st_ep_id, &listener_info);
+		nni_stat_set_id(
+		    &p->st_ep_id, (int) nni_listener_id(p->p_listener));
+	}
+#else
+	NNI_ARG_UNUSED(p);
 #endif
+}
 
 static int
-pipe_create(nni_pipe **pp, nni_sock *sock, nni_sp_tran *tran, void *tran_data)
+pipe_create(nni_pipe **pp, nni_sock *sock, nni_sp_tran *tran, nni_dialer *d,
+    nni_listener *l)
 {
-	nni_pipe           *p;
-	int                 rv;
-	void               *sock_data = nni_sock_proto_data(sock);
-	nni_proto_pipe_ops *pops      = nni_sock_proto_pipe_ops(sock);
-	size_t              sz;
+	nni_pipe              *p;
+	int                    rv1, rv2, rv3;
+	void                  *sock_data = nni_sock_proto_data(sock);
+	nni_proto_pipe_ops    *pops      = nni_sock_proto_pipe_ops(sock);
+	const nni_sp_pipe_ops *tops      = tran->tran_pipe;
+	size_t                 sz;
 
-	sz = NNI_ALIGN_UP(sizeof(*p)) + pops->pipe_size;
+	sz = NNI_ALIGN_UP(sizeof(*p)) + NNI_ALIGN_UP(pops->pipe_size) +
+	    NNI_ALIGN_UP(tops->p_size());
 
 	if ((p = nni_zalloc(sz)) == NULL) {
-		tran->tran_pipe->p_fini(tran_data);
 		return (NNG_ENOMEM);
 	}
 
 	p->p_size       = sz;
-	p->p_proto_data = p + 1;
-	p->p_tran_ops   = *tran->tran_pipe;
-	p->p_tran_data  = tran_data;
 	p->p_proto_ops  = *pops;
+	p->p_tran_ops   = *tops;
 	p->p_sock       = sock;
-	p->p_cbs        = false;
-	p->p_ref        = 1;
+	p->p_dialer     = d;
+	p->p_listener   = l;
+	p->p_last_event = NNG_PIPE_EV_NONE;
+
+	nni_refcnt_init(&p->p_refcnt, 2, p, pipe_destroy);
 
 	nni_atomic_init_bool(&p->p_closed);
 	nni_atomic_flag_reset(&p->p_stop);
 	NNI_LIST_NODE_INIT(&p->p_sock_node);
 	NNI_LIST_NODE_INIT(&p->p_ep_node);
 
-	nni_cv_init(&p->p_cv, &pipes_lk);
+	uint8_t *proto_data = (uint8_t *) p + NNI_ALIGN_UP(sizeof(*p));
+	uint8_t *tran_data  = proto_data + NNI_ALIGN_UP(pops->pipe_size);
+	nni_pipe_add(p);
+
+	p->p_tran_data  = tran_data;
+	p->p_proto_data = proto_data;
 
 	nni_mtx_lock(&pipes_lk);
-	rv = nni_id_alloc32(&pipes, &p->p_id, p);
+	rv1 = nni_id_alloc32(&pipes, &p->p_id, p);
 	nni_mtx_unlock(&pipes_lk);
 
-#ifdef NNG_ENABLE_STATS
 	pipe_stats_init(p);
-#endif
 
-	if ((rv != 0) || ((rv = p->p_tran_ops.p_init(tran_data, p)) != 0) ||
-	    ((rv = pops->pipe_init(p->p_proto_data, p, sock_data)) != 0)) {
+	rv2 = tops->p_init(tran_data, p);
+	rv3 = pops->pipe_init(proto_data, p, sock_data);
+	if (rv1 != 0 || rv2 != 0 || rv3 != 0) {
 		nni_pipe_close(p);
 		nni_pipe_rele(p);
-		return (rv);
+		return (rv1 ? rv1 : rv2 ? rv2 : rv3);
 	}
 
 	*pp = p;
@@ -261,58 +288,40 @@ pipe_create(nni_pipe **pp, nni_sock *sock, nni_sp_tran *tran, void *tran_data)
 }
 
 int
-nni_pipe_create_dialer(nni_pipe **pp, nni_dialer *d, void *tran_data)
+nni_pipe_alloc_dialer(void **datap, nni_dialer *d)
 {
 	int          rv;
 	nni_sp_tran *tran = d->d_tran;
+	nni_sock    *s    = d->d_sock;
 	nni_pipe    *p;
 
-	if ((rv = pipe_create(&p, d->d_sock, tran, tran_data)) != 0) {
+	if ((rv = pipe_create(&p, s, tran, d, NULL)) != 0) {
 		return (rv);
 	}
-	p->p_dialer = d;
-#ifdef NNG_ENABLE_STATS
-	static const nni_stat_info dialer_info = {
-		.si_name = "dialer",
-		.si_desc = "dialer for pipe",
-		.si_type = NNG_STAT_ID,
-	};
-	pipe_stat_init(p, &p->st_ep_id, &dialer_info);
-	nni_stat_set_id(&p->st_ep_id, (int) nni_dialer_id(d));
-#endif
-	*pp = p;
+	*datap = p->p_tran_data;
 	return (0);
 }
 
 int
-nni_pipe_create_listener(nni_pipe **pp, nni_listener *l, void *tran_data)
+nni_pipe_alloc_listener(void **datap, nni_listener *l)
 {
 	int          rv;
 	nni_sp_tran *tran = l->l_tran;
+	nni_sock    *s    = l->l_sock;
 	nni_pipe    *p;
 
-	if ((rv = pipe_create(&p, l->l_sock, tran, tran_data)) != 0) {
+	if ((rv = pipe_create(&p, s, tran, NULL, l)) != 0) {
 		return (rv);
 	}
-	p->p_listener = l;
-#ifdef NNG_ENABLE_STATS
-	static const nni_stat_info listener_info = {
-		.si_name = "listener",
-		.si_desc = "listener for pipe",
-		.si_type = NNG_STAT_ID,
-	};
-	pipe_stat_init(p, &p->st_ep_id, &listener_info);
-	nni_stat_set_id(&p->st_ep_id, (int) nni_listener_id(l));
-#endif
-	*pp = p;
+	*datap = p->p_tran_data;
 	return (0);
 }
 
-int
+nng_err
 nni_pipe_getopt(
     nni_pipe *p, const char *name, void *val, size_t *szp, nni_opt_type t)
 {
-	int rv;
+	nng_err rv;
 
 	rv = p->p_tran_ops.p_getopt(p->p_tran_data, name, val, szp, t);
 	if (rv != NNG_ENOTSUP) {
@@ -344,6 +353,18 @@ uint32_t
 nni_pipe_dialer_id(nni_pipe *p)
 {
 	return (p->p_dialer ? nni_dialer_id(p->p_dialer) : 0);
+}
+
+const char *
+nni_pipe_scheme(nni_pipe *p)
+{
+	if (p->p_dialer != NULL) {
+		return (nng_url_scheme(nni_dialer_url(p->p_dialer)));
+	}
+	if (p->p_listener != NULL) {
+		return (nng_url_scheme(nni_listener_url(p->p_listener)));
+	}
+	return (NULL);
 }
 
 void
@@ -391,13 +412,37 @@ nni_pipe_bump_error(nni_pipe *p, int err)
 	}
 }
 
-char *
-nni_pipe_peer_addr(nni_pipe *p, char buf[NNG_MAXADDRSTRLEN])
+const nng_sockaddr *
+nni_pipe_peer_addr(nni_pipe *p)
 {
-	nng_sockaddr sa;
-	size_t       sz = sizeof(sa);
-	sa.s_family     = AF_UNSPEC;
-	nni_pipe_getopt(p, NNG_OPT_REMADDR, &sa, &sz, NNI_TYPE_SOCKADDR);
-	nng_str_sockaddr(&sa, buf, NNG_MAXADDRSTRLEN);
+	return (p->p_tran_ops.p_peer_addr(p->p_tran_data));
+}
+
+const nng_sockaddr *
+nni_pipe_self_addr(nni_pipe *p)
+{
+	return (p->p_tran_ops.p_self_addr(p->p_tran_data));
+}
+
+char *
+nni_pipe_peer_str_addr(nni_pipe *p, char buf[NNG_MAXADDRSTRLEN])
+{
+	nng_str_sockaddr(nni_pipe_peer_addr(p), buf, NNG_MAXADDRSTRLEN);
 	return (buf);
+}
+
+char *
+nni_pipe_self_str_addr(nni_pipe *p, char buf[NNG_MAXADDRSTRLEN])
+{
+	nng_str_sockaddr(nni_pipe_self_addr(p), buf, NNG_MAXADDRSTRLEN);
+	return (buf);
+}
+
+nng_err
+nni_pipe_peer_cert(nni_pipe *p, nng_tls_cert **certp)
+{
+	if (p->p_tran_ops.p_peer_cert == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (p->p_tran_ops.p_peer_cert(p->p_tran_data, certp));
 }

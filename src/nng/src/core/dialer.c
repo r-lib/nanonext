@@ -9,17 +9,17 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "defs.h"
+#include "nng_impl.h"
 #include "sockimpl.h"
 
-#include <stdio.h>
 #include <string.h>
 
 static void dialer_connect_start(nni_dialer *);
 static void dialer_connect_cb(void *);
 static void dialer_timer_cb(void *);
 
-static nni_id_map dialers    = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, 0);
+static nni_id_map dialers    = NNI_ID_MAP_INITIALIZER(1, 0x7fffffff, false);
 static nni_mtx    dialers_lk = NNI_MTX_INITIALIZER;
 
 uint32_t
@@ -31,9 +31,6 @@ nni_dialer_id(nni_dialer *d)
 void
 nni_dialer_destroy(nni_dialer *d)
 {
-	nni_aio_stop(&d->d_con_aio);
-	nni_aio_stop(&d->d_tmo_aio);
-
 	nni_aio_fini(&d->d_con_aio);
 	nni_aio_fini(&d->d_tmo_aio);
 
@@ -41,8 +38,8 @@ nni_dialer_destroy(nni_dialer *d)
 		d->d_ops.d_fini(d->d_data);
 	}
 	nni_mtx_fini(&d->d_mtx);
-	nni_url_free(d->d_url);
-	NNI_FREE_STRUCT(d);
+	nni_url_fini(&d->d_url);
+	nni_free(d, NNI_ALIGN_UP(sizeof(*d)) + d->d_ops.d_size);
 }
 
 #ifdef NNG_ENABLE_STATS
@@ -52,10 +49,12 @@ dialer_stat_init(nni_dialer *d, nni_stat_item *item, const nni_stat_info *info)
 	nni_stat_init(item, info);
 	nni_stat_add(&d->st_root, item);
 }
+#endif
 
 static void
 dialer_stats_init(nni_dialer *d)
 {
+#ifdef NNG_ENABLE_STATS
 	static const nni_stat_info root_info = {
 		.si_name = "dialer",
 		.si_desc = "dialer statistics",
@@ -70,12 +69,6 @@ dialer_stats_init(nni_dialer *d)
 		.si_name = "socket",
 		.si_desc = "socket for dialer",
 		.si_type = NNG_STAT_ID,
-	};
-	static const nni_stat_info url_info = {
-		.si_name  = "url",
-		.si_desc  = "dialer url",
-		.si_type  = NNG_STAT_STRING,
-		.si_alloc = true,
 	};
 	static const nni_stat_info pipes_info = {
 		.si_name   = "pipes",
@@ -148,7 +141,6 @@ dialer_stats_init(nni_dialer *d)
 
 	dialer_stat_init(d, &d->st_id, &id_info);
 	dialer_stat_init(d, &d->st_sock, &socket_info);
-	dialer_stat_init(d, &d->st_url, &url_info);
 	dialer_stat_init(d, &d->st_pipes, &pipes_info);
 	dialer_stat_init(d, &d->st_connect, &connect_info);
 	dialer_stat_init(d, &d->st_refused, &refused_info);
@@ -160,14 +152,21 @@ dialer_stats_init(nni_dialer *d)
 	dialer_stat_init(d, &d->st_auth, &auth_info);
 	dialer_stat_init(d, &d->st_oom, &oom_info);
 	dialer_stat_init(d, &d->st_reject, &reject_info);
+#endif
+}
 
+static void
+dialer_register_stats(nni_dialer *d)
+{
+#ifdef NNG_ENABLE_STATS
 	nni_stat_set_id(&d->st_root, (int) d->d_id);
 	nni_stat_set_id(&d->st_id, (int) d->d_id);
 	nni_stat_set_id(&d->st_sock, (int) nni_sock_id(d->d_sock));
-	nni_stat_set_string(&d->st_url, d->d_url->u_rawurl);
 	nni_stat_register(&d->st_root);
-}
+#else
+	NNI_ARG_UNUSED(d);
 #endif
+}
 
 void
 nni_dialer_bump_error(nni_dialer *d, int err)
@@ -209,33 +208,21 @@ nni_dialer_bump_error(nni_dialer *d, int err)
 #endif
 }
 
-int
-nni_dialer_create(nni_dialer **dp, nni_sock *s, const char *url_str)
+static int
+nni_dialer_init(nni_dialer *d, nni_sock *s, nni_sp_tran *tran)
 {
-	nni_sp_tran *tran;
-	nni_dialer  *d;
-	int          rv;
-	nni_url     *url;
+	int   rv;
+	void *dp;
 
-	if ((rv = nni_url_parse(&url, url_str)) != 0) {
-		return (rv);
-	}
-	if (((tran = nni_sp_tran_find(url)) == NULL) ||
-	    (tran->tran_dialer == NULL)) {
-		nni_url_free(url);
-		return (NNG_ENOTSUP);
-	}
-
-	if ((d = NNI_ALLOC_STRUCT(d)) == NULL) {
-		nni_url_free(url);
-		return (NNG_ENOMEM);
-	}
-	d->d_url    = url;
-	d->d_closed = false;
-	d->d_data   = NULL;
-	d->d_ref    = 1;
-	d->d_sock   = s;
-	d->d_tran   = tran;
+	d->d_closed   = false;
+	d->d_stopping = false;
+	d->d_data     = NULL;
+	d->d_ref      = 1;
+	d->d_sock     = s;
+	d->d_tran     = tran;
+	d->d_inirtime = NNI_SECOND / 100;
+	d->d_maxrtime = NNI_SECOND;
+	d->d_currtime = d->d_inirtime;
 	nni_atomic_flag_reset(&d->d_started);
 
 	d->d_ops = *tran->tran_dialer;
@@ -245,29 +232,85 @@ nni_dialer_create(nni_dialer **dp, nni_sock *s, const char *url_str)
 
 	nni_mtx_init(&d->d_mtx);
 
+	d->d_data = ((uint8_t *) d) + NNI_ALIGN_UP(sizeof(*d));
+	dp        = d->d_data;
+
 	nni_aio_init(&d->d_con_aio, dialer_connect_cb, d);
 	nni_aio_init(&d->d_tmo_aio, dialer_timer_cb, d);
 
-	nni_mtx_lock(&dialers_lk);
-	rv = nni_id_alloc32(&dialers, &d->d_id, d);
-	nni_mtx_unlock(&dialers_lk);
-
-#ifdef NNG_ENABLE_STATS
 	dialer_stats_init(d);
-#endif
 
-	if ((rv != 0) || ((rv = d->d_ops.d_init(&d->d_data, url, d)) != 0) ||
-	    ((rv = nni_sock_add_dialer(s, d)) != 0)) {
+	rv = d->d_ops.d_init(dp, &d->d_url, d);
+
+	if (rv == 0) {
+		rv = nni_sock_add_dialer(s, d);
+	}
+
+	if (rv == 0) {
 		nni_mtx_lock(&dialers_lk);
-		nni_id_remove(&dialers, d->d_id);
+		rv = nni_id_alloc32(&dialers, &d->d_id, d);
 		nni_mtx_unlock(&dialers_lk);
-#ifdef NNG_ENABLE_STATS
-		nni_stat_unregister(&d->st_root);
-#endif
+	}
+
+	if (rv == 0) {
+		dialer_register_stats(d);
+	}
+
+	return (rv);
+}
+
+int
+nni_dialer_create_url(nni_dialer **dp, nni_sock *s, const nng_url *url)
+{
+	nni_sp_tran *tran;
+	nni_dialer  *d;
+	int          rv;
+	size_t       sz;
+
+	if (((tran = nni_sp_tran_find(nng_url_scheme(url))) == NULL) ||
+	    (tran->tran_dialer == NULL)) {
+		return (NNG_ENOTSUP);
+	}
+	sz = NNI_ALIGN_UP(sizeof(*d)) + tran->tran_dialer->d_size;
+	if ((d = nni_zalloc(sz)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if ((rv = nni_url_clone_inline(&d->d_url, url)) != 0) {
+		nni_free(d, sz);
+		return (rv);
+	}
+	if ((rv = nni_dialer_init(d, s, tran)) != 0) {
 		nni_dialer_destroy(d);
 		return (rv);
 	}
+	*dp = d;
+	return (0);
+}
 
+int
+nni_dialer_create(nni_dialer **dp, nni_sock *s, const char *url_str)
+{
+	nni_sp_tran *tran;
+	nni_dialer  *d;
+	int          rv;
+	size_t       sz;
+
+	if (((tran = nni_sp_tran_find(url_str)) == NULL) ||
+	    (tran->tran_dialer == NULL)) {
+		return (NNG_ENOTSUP);
+	}
+	sz = NNI_ALIGN_UP(sizeof(*d)) + tran->tran_dialer->d_size;
+	if ((d = nni_zalloc(sz)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if ((rv = nni_url_parse_inline(&d->d_url, url_str)) != 0) {
+		nni_free(d, sz);
+		return (rv);
+	}
+	if ((rv = nni_dialer_init(d, s, tran)) != 0) {
+		nni_dialer_destroy(d);
+		return (rv);
+	}
 	*dp = d;
 	return (0);
 }
@@ -275,12 +318,7 @@ nni_dialer_create(nni_dialer **dp, nni_sock *s, const char *url_str)
 int
 nni_dialer_find(nni_dialer **dp, uint32_t id)
 {
-	int         rv;
 	nni_dialer *d;
-
-	if ((rv = nni_init()) != 0) {
-		return (rv);
-	}
 
 	nni_mtx_lock(&dialers_lk);
 	if ((d = nni_id_get(&dialers, id)) != NULL) {
@@ -346,7 +384,7 @@ dialer_timer_cb(void *arg)
 {
 	nni_dialer *d = arg;
 
-	if (nni_aio_result(&d->d_tmo_aio) == 0) {
+	if (nni_aio_result(&d->d_tmo_aio) == NNG_OK) {
 		dialer_connect_start(d);
 	}
 }
@@ -357,7 +395,7 @@ dialer_connect_cb(void *arg)
 	nni_dialer *d   = arg;
 	nni_aio    *aio = &d->d_con_aio;
 	nni_aio    *user_aio;
-	int         rv;
+	nng_err     rv;
 
 	nni_mtx_lock(&d->d_mtx);
 	user_aio      = d->d_user_aio;
@@ -365,22 +403,22 @@ dialer_connect_cb(void *arg)
 	nni_mtx_unlock(&d->d_mtx);
 
 	switch ((rv = nni_aio_result(aio))) {
-	case 0:
+	case NNG_OK:
 #ifdef NNG_ENABLE_STATS
 		nni_stat_inc(&d->st_connect, 1);
 #endif
-		nni_dialer_add_pipe(d, nni_aio_get_output(aio, 0));
+		nni_pipe_start(nni_aio_get_output(aio, 0));
 		break;
 	case NNG_ECLOSED:
 	case NNG_ECANCELED:
+	case NNG_ESTOPPED:
 		nni_dialer_bump_error(d, rv);
 		break;
 	case NNG_ECONNREFUSED:
 	case NNG_ETIMEDOUT:
 	default:
 		nng_log_warn("NNG-CONN-FAIL",
-		    "Failed connecting socket<%u> to %s: %s",
-		    nni_sock_id(d->d_sock), d->d_url->u_rawurl,
+		    "Failed connecting socket<%u>: %s", nni_sock_id(d->d_sock),
 		    nng_strerror(rv));
 
 		nni_dialer_bump_error(d, rv);
@@ -405,36 +443,52 @@ dialer_connect_start(nni_dialer *d)
 int
 nni_dialer_start(nni_dialer *d, unsigned flags)
 {
-	int      rv  = 0;
-	nni_aio *aio = NULL;
+	nng_err  rv = 0;
+	nni_aio  aio;
+	nni_aio *aiop = NULL;
+
+	if ((flags & NNG_FLAG_NONBLOCK) != 0) {
+		aiop = NULL;
+	} else {
+		nni_aio_init(&aio, NULL, NULL);
+		aiop = &aio;
+	}
+
+	if ((rv = nni_dialer_start_aio(d, flags, aiop)) != 0) {
+		return (rv);
+	}
+
+	if (aiop != NULL) {
+		nni_aio_wait(aiop);
+		rv = nni_aio_result(aiop);
+		nni_aio_fini(aiop);
+	}
+
+	return (rv);
+}
+
+int
+nni_dialer_start_aio(nni_dialer *d, unsigned flags, nni_aio *aiop)
+{
+	int rv = 0;
 
 	if (nni_atomic_flag_test_and_set(&d->d_started)) {
 		return (NNG_ESTATE);
 	}
 
-	if ((flags & NNG_FLAG_NONBLOCK) != 0) {
-		aio = NULL;
-	} else {
-		if ((rv = nni_aio_alloc(&aio, NULL, NULL)) != 0) {
-			nni_atomic_flag_reset(&d->d_started);
-			return (rv);
-		}
-		nni_aio_begin(aio);
+	if (aiop != NULL) {
+		nni_aio_start(aiop, NULL, NULL);
 	}
 
+	NNI_ARG_UNUSED(flags);
+
 	nni_mtx_lock(&d->d_mtx);
-	d->d_user_aio = aio;
+	d->d_user_aio = aiop;
 	dialer_connect_start(d);
 	nni_mtx_unlock(&d->d_mtx);
 
-	if (aio != NULL) {
-		nni_aio_wait(aio);
-		rv = nni_aio_result(aio);
-		nni_aio_free(aio);
-	}
-
-	nng_log_info("NNG-DIAL", "Starting dialer for socket<%u> on %s",
-	    nni_sock_id(d->d_sock), d->d_url->u_rawurl);
+	nng_log_info("NNG-DIAL", "Starting dialer for socket<%u>",
+	    nni_sock_id(d->d_sock));
 
 	return (rv);
 }
@@ -442,9 +496,19 @@ nni_dialer_start(nni_dialer *d, unsigned flags)
 void
 nni_dialer_stop(nni_dialer *d)
 {
+	d->d_ops.d_close(d->d_data);
 	nni_aio_stop(&d->d_tmo_aio);
 	nni_aio_stop(&d->d_con_aio);
-	d->d_ops.d_close(d->d_data);
+	d->d_ops.d_stop(d->d_data);
+}
+
+int
+nni_dialer_bind(nni_dialer *d, const nng_sockaddr *sa)
+{
+	if (d->d_ops.d_bind == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->d_ops.d_bind(d->d_data, sa));
 }
 
 nni_sock *
@@ -459,9 +523,6 @@ nni_dialer_setopt(
 {
 	nni_option *o;
 
-	if (strcmp(name, NNG_OPT_URL) == 0) {
-		return (NNG_EREADONLY);
-	}
 	if (strcmp(name, NNG_OPT_RECONNMAXT) == 0) {
 		int rv;
 		nni_mtx_lock(&d->d_mtx);
@@ -538,17 +599,31 @@ nni_dialer_getopt(
 		return (o->o_get(d->d_data, valp, szp, t));
 	}
 
-	if (strcmp(name, NNG_OPT_URL) == 0) {
-		return (nni_copyout_str(d->d_url->u_rawurl, valp, szp, t));
-	}
-
 	return (nni_sock_getopt(d->d_sock, name, valp, szp, t));
 }
 
-const nng_url *
+int
+nni_dialer_get_tls(nni_dialer *d, nng_tls_config **cfgp)
+{
+	if (d->d_ops.d_get_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->d_ops.d_get_tls(d->d_data, cfgp));
+}
+
+int
+nni_dialer_set_tls(nni_dialer *d, nng_tls_config *cfg)
+{
+	if (d->d_ops.d_set_tls == NULL) {
+		return (NNG_ENOTSUP);
+	}
+	return (d->d_ops.d_set_tls(d->d_data, cfg));
+}
+
+nng_url *
 nni_dialer_url(nni_dialer *d)
 {
-	return (d->d_url);
+	return (&d->d_url);
 }
 
 void

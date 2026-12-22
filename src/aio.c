@@ -20,15 +20,22 @@ static SEXP mk_error_aio(const int xc, SEXP env) {
 // aio completion callbacks ----------------------------------------------------
 
 nng_mtx *nano_aio_mtx = NULL;
+nng_mtx *nano_dev_mtx = NULL;
+int nano_test_device_mode = 0;
 
-void nano_list_do(nano_list_op listop, nano_aio *saio) {
+int nano_list_do(nano_list_op listop, nano_aio *saio) {
 
   static nano_aio *free_list = NULL;
+  int xc = 0;
 
   switch (listop) {
   case INIT:
-    if (nano_aio_mtx == NULL && nng_mtx_alloc(&nano_aio_mtx))
-      Rf_error("NNG library init failure");
+    if (nano_aio_mtx == NULL && (xc = nng_mtx_alloc(&nano_aio_mtx)))
+      break;
+    if (nano_dev_mtx == NULL && (xc = nng_mtx_alloc(&nano_dev_mtx))) {
+      nng_mtx_free(nano_aio_mtx);
+      nano_aio_mtx = NULL;
+    }
     break;
   case FINALIZE:
     nng_mtx_lock(nano_aio_mtx);
@@ -54,13 +61,13 @@ void nano_list_do(nano_list_op listop, nano_aio *saio) {
     }
     nng_mtx_unlock(nano_aio_mtx);
     break;
+  // the mutexes outlive shutdown: completion callbacks of objects still live
+  // at explicit finalization run inside nng_fini() and lock them
   case SHUTDOWN:
     if (nano_aio_mtx == NULL) break;
     nng_mtx_lock(nano_aio_mtx);
     nano_list_do(FREE, NULL);
     nng_mtx_unlock(nano_aio_mtx);
-    nng_mtx_free(nano_aio_mtx);
-    nano_aio_mtx = NULL;
     break;
   case FREE: // must be entered under lock
     while (free_list != NULL) {
@@ -73,6 +80,8 @@ void nano_list_do(nano_list_op listop, nano_aio *saio) {
     }
     break;
   }
+
+  return xc;
 
 }
 
@@ -193,11 +202,62 @@ static void iraio_complete(void *arg) {
 
 }
 
+// device-owned sockets end in STOPPED: NNG closed them, so no caller may close
+// them again; the device mutex serializes this with start, close and GC
+static void device_complete(void *arg) {
+
+  nano_aio *daio = (nano_aio *) arg;
+  nano_device *dev = (nano_device *) daio->data;
+  const int res = nng_aio_result(daio->aio);
+
+  nng_mtx_lock(nano_dev_mtx);
+  daio->result = res - !res;
+  dev->completed = 1;
+  if (!dev->starting) {
+    if (dev->s1->state == NANO_SOCK_DEVICE || dev->s1->state == NANO_SOCK_STOPPING)
+      dev->s1->state = NANO_SOCK_STOPPED;
+    if (dev->s2->state == NANO_SOCK_DEVICE || dev->s2->state == NANO_SOCK_STOPPING)
+      dev->s2->state = NANO_SOCK_STOPPED;
+  }
+  nng_mtx_unlock(nano_dev_mtx);
+
+}
+
+static void device_mark_stopping(nano_device *dev) {
+
+  nng_mtx_lock(nano_dev_mtx);
+  if (dev->s1->state == NANO_SOCK_DEVICE)
+    dev->s1->state = NANO_SOCK_STOPPING;
+  if (dev->s2->state == NANO_SOCK_DEVICE)
+    dev->s2->state = NANO_SOCK_STOPPING;
+  nng_mtx_unlock(nano_dev_mtx);
+
+}
+
 // finalisers ------------------------------------------------------------------
+
+static void device_finalizer(SEXP xptr) {
+
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
+  nano_aio *daio = (nano_aio *) NANO_PTR(xptr);
+  nano_device *dev = (nano_device *) daio->data;
+  device_mark_stopping(dev);
+  nng_aio_stop(daio->aio);
+  nng_mtx_lock(nano_dev_mtx);
+  nano_socket_release(dev->s1);
+  nano_socket_release(dev->s2);
+  nng_mtx_unlock(nano_dev_mtx);
+  nng_aio_free(daio->aio);
+  free(dev);
+  free(daio);
+
+}
 
 static void saio_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_list_do(FINALIZE, xp);
 
@@ -206,6 +266,7 @@ static void saio_finalizer(SEXP xptr) {
 static void iaio_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nng_aio_free(xp->aio);
   if (xp->data != NULL)
@@ -217,6 +278,7 @@ static void iaio_finalizer(SEXP xptr) {
 static void raio_finalizer(SEXP xptr) {
 
   if (NANO_PTR(xptr) == NULL || nano_forked) return;
+  if (NANO_FINALIZED) { R_ClearExternalPtr(xptr); return; }
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nng_aio_free(xp->aio);
   if (xp->data != NULL)
@@ -401,6 +463,7 @@ SEXP rnng_aio_call(SEXP x) {
       break;
     case SENDAIO:
     case IOV_SENDAIO:
+    case DEVICE_AIO:
       nano_aio_result(x);
       break;
     case HTTP_AIO:
@@ -480,7 +543,20 @@ SEXP rnng_aio_stop(SEXP x) {
     const SEXP coreaio = nano_findVarInFrame(x, nano_AioSymbol, NULL);
     if (NANO_PTR_CHECK(coreaio, nano_AioSymbol)) break;
     nano_aio *aiop = (nano_aio *) NANO_PTR(coreaio);
-    nng_aio_stop(aiop->aio);
+    switch (aiop->type) {
+    case HTTP_AIO:
+      nano_http_stop_begin(aiop);
+      break;
+    case DEVICE_AIO:
+      device_mark_stopping((nano_device *) aiop->data);
+      break;
+    default:
+      break;
+    }
+    nng_aio_cancel(aiop->aio);
+    nng_aio_wait(aiop->aio);
+    if (aiop->type == HTTP_AIO)
+      nano_http_stop_end(aiop);
     break;
   }
   case VECSXP: {
@@ -507,7 +583,8 @@ SEXP rnng_request_stop(SEXP x) {
     if (NANO_PTR_CHECK(coreaio, nano_AioSymbol)) goto fail;
     nano_aio *aiop = (nano_aio *) NANO_PTR(coreaio);
     if (aiop->type != REQAIOS && aiop->type != REQAIO) goto fail;
-    nng_aio_stop(aiop->aio);
+    nng_aio_cancel(aiop->aio);
+    nng_aio_wait(aiop->aio);
     nano_saio *saio = (nano_saio *) aiop->cb;
     if (saio->disp == NULL) goto fail;
     if (saio->type) {
@@ -571,6 +648,7 @@ static int rnng_unresolved_impl(SEXP x) {
     switch (aio->type) {
     case SENDAIO:
     case IOV_SENDAIO:
+    case DEVICE_AIO:
       value = rnng_aio_result(x);
       break;
     case HTTP_AIO:
@@ -734,24 +812,23 @@ SEXP rnng_send_aio(SEXP con, SEXP data, SEXP mode, SEXP timeout, SEXP pipe, SEXP
   if ((sock = !NANO_PTR_CHECK(con, nano_SocketSymbol)) || !NANO_PTR_CHECK(con, nano_ContextSymbol)) {
 
     const int pipeid = sock ? nano_integer(pipe) : 0;
-    if (raw) {
-      nano_encode(&buf, data);
-    } else {
-      nano_serialize(&buf, data, NANO_PROT(con), 0, NANO_HEADROOM);
-    }
     nng_msg *msg = NULL;
 
+    if ((xc = nano_msg_encode(&msg, data, raw, NANO_PROT(con), 0)))
+      return mk_error_data(-xc);
+
     saio = calloc(1, sizeof(nano_aio));
-    NANO_ENSURE_ALLOC(saio);
+    if (saio == NULL) {
+      nng_msg_free(msg);
+      return mk_error_data(-NNG_ENOMEM);
+    }
     saio->type = SENDAIO;
 
-    if ((xc = nng_msg_alloc(&msg, 0)) ||
-        (xc = nng_aio_alloc(&saio->aio, saio_complete, saio))) {
+    if ((xc = nng_aio_alloc(&saio->aio, saio_complete, saio))) {
       nng_msg_free(msg);
-      goto fail;
+      free(saio);
+      return mk_error_data(-xc);
     }
-
-    nano_msg_set_body(msg, &buf, raw ? 0 : NANO_HEADROOM);
 
     if (pipeid) {
       nng_pipe p;
@@ -761,9 +838,8 @@ SEXP rnng_send_aio(SEXP con, SEXP data, SEXP mode, SEXP timeout, SEXP pipe, SEXP
 
     nng_aio_set_msg(saio->aio, msg);
     nng_aio_set_timeout(saio->aio, dur);
-    sock ? nng_send_aio(*(nng_socket *) NANO_PTR(con), saio->aio) :
+    sock ? nng_socket_send(NANO_SOCKET(con), saio->aio) :
            nng_ctx_send(*(nng_ctx *) NANO_PTR(con), saio->aio);
-    NANO_FREE(buf);
 
     PROTECT(aio = R_MakeExternalPtr(saio, nano_AioSymbol, R_NilValue));
     R_RegisterCFinalizerEx(aio, saio_finalizer, TRUE);
@@ -837,6 +913,64 @@ SEXP rnng_send_aio(SEXP con, SEXP data, SEXP mode, SEXP timeout, SEXP pipe, SEXP
 
 }
 
+static int device_preflight(nng_socket a, nng_socket b) {
+
+  bool ra, rb;
+  uint16_t pa, pb, qa, qb;
+  int xc;
+  if ((xc = nng_socket_raw(a, &ra)) || (xc = nng_socket_raw(b, &rb)) ||
+      (xc = nng_socket_proto_id(a, &pa)) || (xc = nng_socket_peer_id(a, &qa)) ||
+      (xc = nng_socket_proto_id(b, &pb)) || (xc = nng_socket_peer_id(b, &qb)))
+    return xc;
+
+  return (ra && rb && qa == pb && qb == pa) ? 0 : NNG_EINVAL;
+
+}
+
+// called under nano_dev_mtx
+static void device_start(nano_aio *daio, nano_device *dev) {
+
+  nano_socket *ns1 = dev->s1, *ns2 = dev->s2;
+  const int mode = nano_test_device_mode;
+  nano_test_device_mode = 0;
+  int xc;
+
+  if (ns1->state != NANO_SOCK_CALLER || ns2->state != NANO_SOCK_CALLER) {
+    xc = ns1->state == NANO_SOCK_STOPPED || ns2->state == NANO_SOCK_STOPPED ? NNG_ECLOSED : NNG_EBUSY;
+    goto reject;
+  }
+  if (mode != 1 && (xc = device_preflight(ns1->sock, ns2->sock)))
+    goto reject;
+
+  ns1->state = ns2->state = NANO_SOCK_STARTING;
+  dev->starting = 1;
+  nng_device_aio(daio->aio, ns1->sock, ns2->sock);
+
+  if (mode == 2 || mode == 3)
+    nng_aio_abort(daio->aio, NNG_ECONNSHUT);
+  if (mode == 2) {
+    nng_mtx_unlock(nano_dev_mtx);
+    nng_aio_wait(daio->aio);
+    nng_mtx_lock(nano_dev_mtx);
+  }
+
+  // a socket NNG still resolves was never held: the device failed before
+  // taking ownership and the caller keeps it; EBUSY or ECLOSED means the
+  // device held both sockets, and once completed it has already closed them
+  bool raw;
+  const int p1 = nng_socket_raw(ns1->sock, &raw);
+  const int p2 = ns2 == ns1 ? p1 : nng_socket_raw(ns2->sock, &raw);
+  const nano_sock_state st = p1 == 0 && p2 == 0 ? NANO_SOCK_CALLER :
+                             dev->completed ? NANO_SOCK_STOPPED : NANO_SOCK_DEVICE;
+  ns1->state = ns2->state = st;
+  dev->starting = 0;
+  return;
+
+  reject:
+  daio->result = xc;
+
+}
+
 SEXP rnng_device_aio(SEXP s1, SEXP s2, SEXP clo) {
 
   if (NANO_PTR_CHECK(s1, nano_SocketSymbol))
@@ -845,24 +979,30 @@ SEXP rnng_device_aio(SEXP s1, SEXP s2, SEXP clo) {
     Rf_error("`s2` is not a valid Socket");
 
   SEXP aio, env, fun, prot;
-  nano_aio *saio = NULL;
+  nano_aio *daio = NULL;
+  nano_device *dev = NULL;
   int xc;
 
-  saio = calloc(1, sizeof(nano_aio));
-  NANO_ENSURE_ALLOC(saio);
-  // a device runs until stopped and resolves only to an integer result code
-  // (no message), so it reuses the result-only IOV_SENDAIO machinery
-  saio->type = IOV_SENDAIO;
+  daio = calloc(1, sizeof(nano_aio));
+  NANO_ENSURE_ALLOC(daio);
+  dev = calloc(1, sizeof(nano_device));
+  NANO_ENSURE_ALLOC(dev);
+  daio->type = DEVICE_AIO;
+  daio->data = dev;
 
-  if ((xc = nng_aio_alloc(&saio->aio, isaio_complete, saio)))
-    goto fail;
+  if ((xc = nng_aio_alloc(&daio->aio, device_complete, daio)))
+    goto failmem;
 
-  nng_device_aio(saio->aio, *(nng_socket *) NANO_PTR(s1), *(nng_socket *) NANO_PTR(s2));
+  dev->s1 = (nano_socket *) NANO_PTR(s1);
+  dev->s2 = (nano_socket *) NANO_PTR(s2);
+  nng_mtx_lock(nano_dev_mtx);
+  dev->s1->refs++;
+  dev->s2->refs++;
+  nng_mtx_unlock(nano_dev_mtx);
 
-  // keep both sockets alive for as long as the running device references them
   PROTECT(prot = Rf_list2(s1, s2));
-  PROTECT(aio = R_MakeExternalPtr(saio, nano_AioSymbol, prot));
-  R_RegisterCFinalizerEx(aio, saio_finalizer, TRUE);
+  PROTECT(aio = R_MakeExternalPtr(daio, nano_AioSymbol, prot));
+  R_RegisterCFinalizerEx(aio, device_finalizer, TRUE);
 
   PROTECT(env = R_NewEnv(R_NilValue, 0, 0));
   Rf_classgets(env, nano_sendAio);
@@ -871,12 +1011,16 @@ SEXP rnng_device_aio(SEXP s1, SEXP s2, SEXP clo) {
   PROTECT(fun = R_mkClosure(R_NilValue, nano_aioFuncRes, clo));
   R_MakeActiveBinding(nano_ResultSymbol, fun, env);
 
+  nng_mtx_lock(nano_dev_mtx);
+  device_start(daio, dev);
+  nng_mtx_unlock(nano_dev_mtx);
+
   UNPROTECT(4);
   return env;
 
-  fail:
-  free(saio);
   failmem:
+  free(dev);
+  free(daio);
   return mk_error_data(-xc);
 
 }
@@ -904,7 +1048,7 @@ SEXP rnng_recv_aio(SEXP con, SEXP mode, SEXP timeout, SEXP cvar, SEXP clo) {
       goto fail;
 
     nng_aio_set_timeout(raio->aio, dur);
-    sock ? nng_recv_aio(*(nng_socket *) NANO_PTR(con), raio->aio) :
+    sock ? nng_socket_recv(NANO_SOCKET(con), raio->aio) :
       nng_ctx_recv(*(nng_ctx *) NANO_PTR(con), raio->aio);
 
     PROTECT(aio = R_MakeExternalPtr(raio, nano_AioSymbol, NANO_PROT(con)));

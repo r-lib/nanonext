@@ -4,38 +4,29 @@
 #define NANONEXT_H
 
 #include <nng/nng.h>
-#include <nng/supplemental/util/platform.h>
-#include <nng/supplemental/tls/tls.h>
-#include "nng_structs.h"
-
-#ifdef NANONEXT_PROTOCOLS
-#include <nng/protocol/bus0/bus.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/protocol/pair1/pair.h>
-#include <nng/protocol/pubsub0/pub.h>
-#include <nng/protocol/pubsub0/sub.h>
-#include <nng/protocol/pipeline0/pull.h>
-#include <nng/protocol/pipeline0/push.h>
-#include <nng/protocol/reqrep0/req.h>
-#include <nng/protocol/reqrep0/rep.h>
-#include <nng/protocol/survey0/survey.h>
-#include <nng/protocol/survey0/respond.h>
-#endif
 
 #ifdef NANONEXT_HTTP
-#include <nng/supplemental/http/http.h>
-#ifdef _WIN32
-#include <winsock2.h>
-#else
-#include <arpa/inet.h>
-#endif
+#include <nng/http.h>
+#include <ctype.h>
+
+typedef struct nano_http_tmpl_s {
+  char *uri;
+  char *method;
+  char **names;
+  char **values;
+  int count;
+  unsigned char *body;
+  size_t blen;
+} nano_http_tmpl;
 
 typedef struct nano_handle_s {
   nng_url *url;
   nng_http_client *cli;
-  nng_http_req *req;
-  nng_http_res *res;
+  nng_http *conn;
   nng_tls_config *cfg;
+  nano_http_tmpl tmpl;
+  int cancel;
+  int closed;
 } nano_handle;
 
 #endif
@@ -124,7 +115,6 @@ extern Rboolean R_interrupts_suspended;
 #define ERROR_OUT(xc) Rf_error("%d | %s", xc, nng_strerror(xc))
 #define ERROR_RET(xc) { Rf_warning("%d | %s", xc, nng_strerror(xc)); return mk_error(xc); }
 #define NANONEXT_INIT_BUFSIZE 4096
-#define NANO_HEADROOM 32
 #define NANONEXT_SERIAL_VER 3
 #define NANONEXT_SERIAL_THR 67108864
 #define NANONEXT_CHUNK_SIZE 67108864 // must be <= INT_MAX
@@ -148,9 +138,43 @@ extern Rboolean R_interrupts_suspended;
   SET_STRING_ELT(klass, 1, Rf_mkChar(cls2))
 #define NANO_ENSURE_ALLOC(x) if (x == NULL) { xc = 2; goto failmem; }
 #define NANO_URL_MAX 8192
+#define NANO_SOCKET(x) (((nano_socket *) NANO_PTR(x))->sock)
+#define NANO_SOCKNAME_MAX 64
+// NNG 2 does not reinitialize after nng_fini(): a finalizer that frees aios,
+// streams or servers must check this and skip NNG cleanup
+#define NANO_FINALIZED (nano_lib_state == NANO_LIB_FINALIZED)
+
+typedef enum {
+  NANO_LIB_UNINIT,
+  NANO_LIB_READY,
+  NANO_LIB_CLOSING,
+  NANO_LIB_FINALIZED
+} nano_lib_state_t;
+
+typedef enum {
+  NANO_SOCK_CALLER,
+  NANO_SOCK_STARTING,
+  NANO_SOCK_DEVICE,
+  NANO_SOCK_STOPPING,
+  NANO_SOCK_STOPPED
+} nano_sock_state;
+
+typedef struct nano_socket_s {
+  nng_socket sock;
+  nano_sock_state state;
+  int refs;
+  char name[NANO_SOCKNAME_MAX];
+} nano_socket;
+
+typedef struct nano_device_s {
+  nano_socket *s1;
+  nano_socket *s2;
+  int starting;
+  int completed;
+} nano_device;
 
 typedef union nano_opt_u {
-  char *str;
+  const char *str;
   uint64_t u;
   size_t s;
   nng_duration d;
@@ -183,7 +207,8 @@ typedef enum nano_aio_typ {
   HTTP_AIO,
   RECVAIOS,
   REQAIOS,
-  IOV_RECVAIOS
+  IOV_RECVAIOS,
+  DEVICE_AIO
 } nano_aio_typ;
 
 typedef struct nano_aio_s {
@@ -293,11 +318,21 @@ typedef struct nano_ws_conn_s {
   nng_aio *recv_aio;                // For async receive loop
 } nano_ws_conn;
 
+typedef struct nano_http_snapshot_s {
+  char *method;
+  char *uri;
+  char **names;
+  char **values;
+  int count;
+  unsigned char *body;
+  size_t blen;
+} nano_http_snapshot;
+
 // HTTP streaming connection (embeds base as first member)
 typedef struct nano_stream_conn_s {
   nano_conn conn;                   // Base - MUST be first member
-  nng_http_conn *http;              // Hijacked HTTP connection
-  nng_http_req *req;                // Request pointer (valid because hijacked)
+  nng_stream *stream;               // Stream returned by nng_http_hijack_stream
+  nano_http_snapshot *req;          // Request snapshot taken before hijacking
   // Response state (set before first send)
   char **resp_header_names;
   char **resp_header_values;
@@ -323,7 +358,7 @@ typedef struct nano_http_handler_info_s {
 
 typedef struct nano_http_request_s {
   nng_aio *aio;                     // The HTTP AIO to complete
-  nng_http_req *req;                // The HTTP request (valid until aio finished)
+  nng_http *conn;                   // The HTTP connection (valid until aio finished)
   SEXP callback;                    // R callback function
   nano_http_server *server;         // Back-reference to server
   nano_http_request *next;          // Linked list for tracking
@@ -361,6 +396,17 @@ typedef struct ws_message_s {
 extern uint64_t (*eln2)(void (*)(void *), void *, double, int);
 extern nng_mtx *nano_aio_mtx;
 extern int nano_forked;
+extern nng_mtx *nano_dev_mtx;
+extern nano_lib_state_t nano_lib_state;
+
+typedef enum nano_deprecation_e {
+  NANO_DEPRECATED_BOUND_PORT,
+  NANO_DEPRECATED_SOCKET_NAME,
+  NANO_DEPRECATED_COUNT
+} nano_deprecation;
+
+extern int nano_test_device_mode;
+extern size_t nano_test_write_cap;
 
 extern SEXP nano_AioSymbol;
 extern SEXP nano_ContextSymbol;
@@ -437,11 +483,23 @@ void haio_invoke_cb(void *);
 SEXP mk_error(const int);
 SEXP mk_error_data(const int);
 SEXP nano_raw_char(const unsigned char *, const size_t);
-void nano_serialize(nano_buf *, const SEXP, SEXP, int, size_t);
-void nano_msg_set_body(nng_msg *, nano_buf *, size_t);
+void nano_serialize(nano_buf *, const SEXP, SEXP, int);
+int nano_serialize_msg(nng_msg **, const SEXP, SEXP, int);
+int nano_msg_encode(nng_msg **, const SEXP, const int, SEXP, const int);
 SEXP nano_unserialize(unsigned char *, const size_t, SEXP);
 SEXP nano_decode(unsigned char *, const size_t, const uint8_t, SEXP);
-SEXP nano_url_with_port(nng_url *, int);
+SEXP nano_url_string(const nng_url *);
+SEXP nano_listener_url(nng_listener, SEXP);
+const char *nano_http_reason(const int);
+int nano_socket_open(nano_socket **, int (*)(nng_socket *));
+void nano_socket_release(nano_socket *);
+void nano_deprecate(nano_deprecation);
+void nano_deprecate_reset(void);
+SEXP nano_lib_harness(const int);
+SEXP nano_http_session_edit(SEXP, SEXP);
+SEXP nano_http_client_probe(SEXP);
+void nano_http_stop_begin(nano_aio *);
+void nano_http_stop_end(nano_aio *);
 void nano_encode(nano_buf *, const SEXP);
 int nano_encode_mode(const SEXP);
 uint8_t nano_matcharg(const SEXP);
@@ -458,7 +516,7 @@ SEXP nano_findVarInFrame(const SEXP, const SEXP, int *);
 SEXP nano_PreserveObject(const SEXP);
 void nano_ReleaseObject(SEXP);
 
-void nano_list_do(nano_list_op, nano_aio *);
+int nano_list_do(nano_list_op, nano_aio *);
 void nano_thread_shutdown(void);
 int dispatch_cancel_direct(void *, int);
 
@@ -543,6 +601,7 @@ SEXP rnng_stream_conn_set_header(SEXP, SEXP, SEXP);
 SEXP rnng_stream_conn_set_status(SEXP, SEXP);
 SEXP rnng_stream_open(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP rnng_strerror(SEXP);
+SEXP rnng_test_hook(SEXP, SEXP, SEXP);
 SEXP rnng_subscribe(SEXP, SEXP, SEXP);
 SEXP rnng_suspend_interrupts(SEXP);
 SEXP rnng_tls_config(SEXP, SEXP, SEXP, SEXP);

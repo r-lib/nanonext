@@ -1,5 +1,5 @@
 //
-// Copyright 2023 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -30,6 +30,8 @@ struct inproc_pipe {
 	inproc_queue *send_queue;
 	uint16_t      peer;
 	uint16_t      proto;
+	nni_pipe     *pipe;
+	nng_sockaddr  sa;
 };
 
 struct inproc_queue {
@@ -40,13 +42,14 @@ struct inproc_queue {
 };
 
 struct inproc_pair {
-	nni_atomic_int ref;
-	inproc_queue   queues[2];
+	nni_refcnt   ref;
+	inproc_queue queues[2];
 };
 
 struct inproc_ep {
 	const char   *addr;
-	bool          listener;
+	nni_listener *listener;
+	nni_dialer   *dialer;
 	nni_list_node node;
 	uint16_t      proto;
 	nni_cv        cv;
@@ -72,35 +75,26 @@ inproc_fini(void)
 }
 
 static void
-inproc_pair_destroy(inproc_pair *pair)
+inproc_pair_destroy(void *arg)
 {
-	for (int i = 0; i < 2; i++) {
-		nni_mtx_fini(&pair->queues[i].lock);
-	}
+	inproc_pair *pair = arg;
+	nni_mtx_fini(&pair->queues[0].lock);
+	nni_mtx_fini(&pair->queues[1].lock);
 	NNI_FREE_STRUCT(pair);
-}
-
-static int
-inproc_pipe_alloc(inproc_pipe **pipep, inproc_ep *ep)
-{
-	inproc_pipe *pipe;
-
-	if ((pipe = NNI_ALLOC_STRUCT(pipe)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-
-	pipe->proto = ep->proto;
-	pipe->addr  = ep->addr;
-	*pipep      = pipe;
-	return (0);
 }
 
 static int
 inproc_pipe_init(void *arg, nni_pipe *p)
 {
-	NNI_ARG_UNUSED(arg);
-	NNI_ARG_UNUSED(p);
+	inproc_pipe *pipe = arg;
+	pipe->pipe        = p;
 	return (0);
+}
+
+static void
+inproc_pipe_stop(void *arg)
+{
+	NNI_ARG_UNUSED(arg);
 }
 
 static void
@@ -110,12 +104,8 @@ inproc_pipe_fini(void *arg)
 	inproc_pair *pair;
 
 	if ((pair = pipe->pair) != NULL) {
-		if (nni_atomic_dec_nv(&pair->ref) == 0) {
-			inproc_pair_destroy(pair);
-		}
+		nni_refcnt_rele(&pair->ref);
 	}
-
-	NNI_FREE_STRUCT(pipe);
 }
 
 static void
@@ -161,13 +151,12 @@ inproc_queue_run(inproc_queue *queue)
 		msg = pu;
 
 		nni_aio_list_remove(rd);
-		nni_aio_set_msg(rd, msg);
-		nni_aio_finish(rd, 0, nni_msg_len(msg));
+		nni_aio_finish_msg(rd, msg);
 	}
 }
 
 static void
-inproc_queue_cancel(nni_aio *aio, void *arg, int rv)
+inproc_queue_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	inproc_queue *queue = arg;
 
@@ -184,18 +173,12 @@ inproc_pipe_send(void *arg, nni_aio *aio)
 {
 	inproc_pipe  *pipe  = arg;
 	inproc_queue *queue = pipe->send_queue;
-	int           rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		nni_msg_free(nni_aio_get_msg(aio));
-		nni_aio_set_msg(aio, NULL);
-		return;
-	}
+	nni_aio_reset(aio);
 
 	nni_mtx_lock(&queue->lock);
-	if ((rv = nni_aio_schedule(aio, inproc_queue_cancel, queue)) != 0) {
+	if (!nni_aio_start(aio, inproc_queue_cancel, queue)) {
 		nni_mtx_unlock(&queue->lock);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	nni_aio_list_append(&queue->writers, aio);
@@ -208,16 +191,12 @@ inproc_pipe_recv(void *arg, nni_aio *aio)
 {
 	inproc_pipe  *pipe  = arg;
 	inproc_queue *queue = pipe->recv_queue;
-	int           rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 
 	nni_mtx_lock(&queue->lock);
-	if ((rv = nni_aio_schedule(aio, inproc_queue_cancel, queue)) != 0) {
+	if (!nni_aio_start(aio, inproc_queue_cancel, queue)) {
 		nni_mtx_unlock(&queue->lock);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 	nni_aio_list_append(&queue->readers, aio);
@@ -248,62 +227,41 @@ inproc_pipe_peer(void *arg)
 	return (pipe->peer);
 }
 
-static int
-inproc_pipe_get_addr(void *arg, void *buf, size_t *szp, nni_opt_type t)
+static void
+inproc_ep_init(inproc_ep *ep, nni_sock *sock, const nng_url *url)
 {
-	inproc_pipe *p = arg;
-	nni_sockaddr sa;
-
-	memset(&sa, 0, sizeof(sa));
-	sa.s_inproc.sa_family = NNG_AF_INPROC;
-	nni_strlcpy(sa.s_inproc.sa_name, p->addr, sizeof(sa.s_inproc.sa_name));
-	return (nni_copyout_sockaddr(&sa, buf, szp, t));
-}
-
-static int
-inproc_dialer_init(void **epp, nni_url *url, nni_dialer *ndialer)
-{
-	inproc_ep *ep;
-	nni_sock  *sock = nni_dialer_sock(ndialer);
-
-	if ((ep = NNI_ALLOC_STRUCT(ep)) == NULL) {
-		return (NNG_ENOMEM);
-	}
 	nni_mtx_init(&ep->mtx);
-
-	ep->listener = false;
-	ep->proto    = nni_sock_proto_id(sock);
-	ep->rcvmax   = 0;
+	ep->proto  = nni_sock_proto_id(sock);
+	ep->rcvmax = 0;
 	NNI_LIST_INIT(&ep->clients, inproc_ep, node);
 	nni_aio_list_init(&ep->aios);
-
-	ep->addr = url->u_rawurl;
-
-	*epp = ep;
-	return (0);
+	ep->addr = url->u_path;
 }
 
-static int
-inproc_listener_init(void **epp, nni_url *url, nni_listener *nlistener)
+static nng_err
+inproc_dialer_init(void *arg, nng_url *url, nni_dialer *ndialer)
 {
-	inproc_ep *ep;
-	nni_sock  *sock = nni_listener_sock(nlistener);
+	inproc_ep *ep = arg;
 
-	if ((ep = NNI_ALLOC_STRUCT(ep)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_mtx_init(&ep->mtx);
+	ep->dialer = ndialer;
+	inproc_ep_init(ep, nni_dialer_sock(ndialer), url);
+	return (NNG_OK);
+}
 
-	ep->listener = true;
-	ep->proto    = nni_sock_proto_id(sock);
-	ep->rcvmax   = 0;
-	NNI_LIST_INIT(&ep->clients, inproc_ep, node);
-	nni_aio_list_init(&ep->aios);
+static nng_err
+inproc_listener_init(void *arg, nng_url *url, nni_listener *nlistener)
+{
+	inproc_ep *ep = arg;
 
-	ep->addr = url->u_rawurl;
+	ep->listener = nlistener;
+	inproc_ep_init(ep, nni_listener_sock(nlistener), url);
+	return (NNG_OK);
+}
 
-	*epp = ep;
-	return (0);
+static void
+inproc_ep_stop(void *arg)
+{
+	NNI_ARG_UNUSED(arg);
 }
 
 static void
@@ -311,7 +269,6 @@ inproc_ep_fini(void *arg)
 {
 	inproc_ep *ep = arg;
 	nni_mtx_fini(&ep->mtx);
-	NNI_FREE_STRUCT(ep);
 }
 
 static void
@@ -319,12 +276,12 @@ inproc_conn_finish(nni_aio *aio, int rv, inproc_ep *ep, inproc_pipe *pipe)
 {
 	nni_aio_list_remove(aio);
 
-	if ((!ep->listener) && nni_list_empty(&ep->aios)) {
+	if ((ep->listener == NULL) && nni_list_empty(&ep->aios)) {
 		nni_list_node_remove(&ep->node);
 	}
 
 	if (rv == 0) {
-		nni_aio_set_output(aio, 0, pipe);
+		nni_aio_set_output(aio, 0, pipe->pipe);
 		nni_aio_finish(aio, 0, 0);
 	} else {
 		NNI_ASSERT(pipe == NULL);
@@ -388,25 +345,36 @@ inproc_accept_clients(inproc_ep *srv)
 				nni_aio_list_init(&pair->queues[i].writers);
 				nni_mtx_init(&pair->queues[i].lock);
 			}
-			nni_atomic_init(&pair->ref);
-			nni_atomic_set(&pair->ref, 2);
+			nni_refcnt_init(
+			    &pair->ref, 2, pair, inproc_pair_destroy);
 
 			spipe = cpipe = NULL;
-			if (((rv = inproc_pipe_alloc(&cpipe, cli)) != 0) ||
-			    ((rv = inproc_pipe_alloc(&spipe, srv)) != 0)) {
+			if (((rv = nni_pipe_alloc_dialer(
+			          (void **) &cpipe, cli->dialer)) != 0) ||
+			    ((rv = nni_pipe_alloc_listener(
+			          (void **) &spipe, srv->listener)) != 0)) {
 
 				if (cpipe != NULL) {
-					inproc_pipe_fini(cpipe);
+					nni_pipe_close(cpipe->pipe);
+					nni_pipe_rele(cpipe->pipe);
+				} else {
+					nni_refcnt_rele(&pair->ref);
 				}
 				if (spipe != NULL) {
-					inproc_pipe_fini(spipe);
+					nni_pipe_close(spipe->pipe);
+					nni_pipe_rele(spipe->pipe);
+				} else {
+					nni_refcnt_rele(&pair->ref);
 				}
 				inproc_conn_finish(caio, rv, cli, NULL);
 				inproc_conn_finish(saio, rv, srv, NULL);
-				inproc_pair_destroy(pair);
 				continue;
 			}
 
+			cpipe->proto      = cli->proto;
+			cpipe->addr       = cli->addr;
+			spipe->proto      = srv->proto;
+			spipe->addr       = srv->addr;
 			cpipe->peer       = spipe->proto;
 			spipe->peer       = cpipe->proto;
 			cpipe->pair       = pair;
@@ -415,6 +383,13 @@ inproc_accept_clients(inproc_ep *srv)
 			cpipe->recv_queue = &pair->queues[1];
 			spipe->send_queue = &pair->queues[1];
 			spipe->recv_queue = &pair->queues[0];
+
+			cpipe->sa.s_inproc.sa_family = NNG_AF_INPROC;
+			nni_strlcpy(cpipe->sa.s_inproc.sa_name, cpipe->addr,
+			    sizeof(cpipe->sa.s_inproc.sa_name));
+			spipe->sa.s_inproc.sa_family = NNG_AF_INPROC;
+			nni_strlcpy(spipe->sa.s_inproc.sa_name, spipe->addr,
+			    sizeof(spipe->sa.s_inproc.sa_name));
 
 			inproc_conn_finish(caio, 0, cli, cpipe);
 			inproc_conn_finish(saio, 0, srv, spipe);
@@ -429,7 +404,7 @@ inproc_accept_clients(inproc_ep *srv)
 }
 
 static void
-inproc_ep_cancel(nni_aio *aio, void *arg, int rv)
+inproc_ep_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	inproc_ep *ep = arg;
 
@@ -447,11 +422,8 @@ inproc_ep_connect(void *arg, nni_aio *aio)
 {
 	inproc_ep *ep = arg;
 	inproc_ep *server;
-	int        rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 
 	nni_mtx_lock(&nni_inproc.mx);
 
@@ -466,9 +438,8 @@ inproc_ep_connect(void *arg, nni_aio *aio)
 		return;
 	}
 
-	if ((rv = nni_aio_schedule(aio, inproc_ep_cancel, ep)) != 0) {
+	if (!nni_aio_start(aio, inproc_ep_cancel, ep)) {
 		nni_mtx_unlock(&nni_inproc.mx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
@@ -479,12 +450,13 @@ inproc_ep_connect(void *arg, nni_aio *aio)
 	nni_mtx_unlock(&nni_inproc.mx);
 }
 
-static int
-inproc_ep_bind(void *arg)
+static nng_err
+inproc_ep_bind(void *arg, nng_url *url)
 {
 	inproc_ep *ep = arg;
 	inproc_ep *srch;
 	nni_list  *list = &nni_inproc.servers;
+	NNI_ARG_UNUSED(url);
 
 	nni_mtx_lock(&nni_inproc.mx);
 	NNI_LIST_FOREACH (list, srch) {
@@ -495,24 +467,20 @@ inproc_ep_bind(void *arg)
 	}
 	nni_list_append(list, ep);
 	nni_mtx_unlock(&nni_inproc.mx);
-	return (0);
+	return (NNG_OK);
 }
 
 static void
 inproc_ep_accept(void *arg, nni_aio *aio)
 {
 	inproc_ep *ep = arg;
-	int        rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 
 	nni_mtx_lock(&nni_inproc.mx);
 
-	if ((rv = nni_aio_schedule(aio, inproc_ep_cancel, ep)) != 0) {
+	if (!nni_aio_start(aio, inproc_ep_cancel, ep)) {
 		nni_mtx_unlock(&nni_inproc.mx);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
@@ -521,24 +489,25 @@ inproc_ep_accept(void *arg, nni_aio *aio)
 	nni_mtx_unlock(&nni_inproc.mx);
 }
 
-static int
+static nng_err
 inproc_ep_get_recvmaxsz(void *arg, void *v, size_t *szp, nni_opt_type t)
 {
 	inproc_ep *ep = arg;
-	int        rv;
+	nng_err    rv;
 	nni_mtx_lock(&ep->mtx);
 	rv = nni_copyout_size(ep->rcvmax, v, szp, t);
 	nni_mtx_unlock(&ep->mtx);
 	return (rv);
 }
 
-static int
+static nng_err
 inproc_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_opt_type t)
 {
 	inproc_ep *ep = arg;
 	size_t     val;
-	int        rv;
-	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAXSZ, t)) == 0) {
+	nng_err    rv;
+	if ((rv = nni_copyin_size(&val, v, sz, 0, NNI_MAX_RECVMAXSZ, t)) ==
+	    NNG_OK) {
 		nni_mtx_lock(&ep->mtx);
 		ep->rcvmax = val;
 		nni_mtx_unlock(&ep->mtx);
@@ -546,46 +515,44 @@ inproc_ep_set_recvmaxsz(void *arg, const void *v, size_t sz, nni_opt_type t)
 	return (rv);
 }
 
-static int
-inproc_ep_get_addr(void *arg, void *v, size_t *szp, nni_opt_type t)
-{
-	inproc_ep   *ep = arg;
-	nng_sockaddr sa;
-	sa.s_inproc.sa_family = NNG_AF_INPROC;
-	nni_strlcpy(
-	    sa.s_inproc.sa_name, ep->addr, sizeof(sa.s_inproc.sa_name));
-	return (nni_copyout_sockaddr(&sa, v, szp, t));
-}
-
 static const nni_option inproc_pipe_options[] = {
-	{
-	    .o_name = NNG_OPT_LOCADDR,
-	    .o_get  = inproc_pipe_get_addr,
-	},
-	{
-	    .o_name = NNG_OPT_REMADDR,
-	    .o_get  = inproc_pipe_get_addr,
-	},
 	{
 	    .o_name = NULL,
 	},
 };
 
-static int
+static nng_err
 inproc_pipe_getopt(
     void *arg, const char *name, void *v, size_t *szp, nni_type t)
 {
 	return (nni_getopt(inproc_pipe_options, name, arg, v, szp, t));
 }
 
+static const nng_sockaddr *
+inproc_pipe_addr(void *arg)
+{
+	inproc_pipe *p = arg;
+	return (&p->sa);
+}
+
+static size_t
+inproc_pipe_size(void)
+{
+	return (sizeof(inproc_pipe));
+}
+
 static nni_sp_pipe_ops inproc_pipe_ops = {
-	.p_init   = inproc_pipe_init,
-	.p_fini   = inproc_pipe_fini,
-	.p_send   = inproc_pipe_send,
-	.p_recv   = inproc_pipe_recv,
-	.p_close  = inproc_pipe_close,
-	.p_peer   = inproc_pipe_peer,
-	.p_getopt = inproc_pipe_getopt,
+	.p_size      = inproc_pipe_size,
+	.p_init      = inproc_pipe_init,
+	.p_fini      = inproc_pipe_fini,
+	.p_send      = inproc_pipe_send,
+	.p_recv      = inproc_pipe_recv,
+	.p_close     = inproc_pipe_close,
+	.p_stop      = inproc_pipe_stop,
+	.p_peer      = inproc_pipe_peer,
+	.p_getopt    = inproc_pipe_getopt,
+	.p_peer_addr = inproc_pipe_addr,
+	.p_self_addr = inproc_pipe_addr,
 };
 
 static const nni_option inproc_ep_options[] = {
@@ -595,25 +562,17 @@ static const nni_option inproc_ep_options[] = {
 	    .o_set  = inproc_ep_set_recvmaxsz,
 	},
 	{
-	    .o_name = NNG_OPT_LOCADDR,
-	    .o_get  = inproc_ep_get_addr,
-	},
-	{
-	    .o_name = NNG_OPT_REMADDR,
-	    .o_get  = inproc_ep_get_addr,
-	},
-	{
 	    .o_name = NULL,
 	},
 };
 
-static int
+static nng_err
 inproc_ep_getopt(void *arg, const char *name, void *v, size_t *szp, nni_type t)
 {
 	return (nni_getopt(inproc_ep_options, name, arg, v, szp, t));
 }
 
-static int
+static nng_err
 inproc_ep_setopt(
     void *arg, const char *name, const void *v, size_t sz, nni_type t)
 {
@@ -621,20 +580,24 @@ inproc_ep_setopt(
 }
 
 static nni_sp_dialer_ops inproc_dialer_ops = {
+	.d_size    = sizeof(inproc_ep),
 	.d_init    = inproc_dialer_init,
 	.d_fini    = inproc_ep_fini,
 	.d_connect = inproc_ep_connect,
 	.d_close   = inproc_ep_close,
+	.d_stop    = inproc_ep_stop,
 	.d_getopt  = inproc_ep_getopt,
 	.d_setopt  = inproc_ep_setopt,
 };
 
 static nni_sp_listener_ops inproc_listener_ops = {
+	.l_size   = sizeof(inproc_ep),
 	.l_init   = inproc_listener_init,
 	.l_fini   = inproc_ep_fini,
 	.l_bind   = inproc_ep_bind,
 	.l_accept = inproc_ep_accept,
 	.l_close  = inproc_ep_close,
+	.l_stop   = inproc_ep_stop,
 	.l_getopt = inproc_ep_getopt,
 	.l_setopt = inproc_ep_setopt,
 };
@@ -647,14 +610,6 @@ struct nni_sp_tran nni_inproc_tran = {
 	.tran_init     = inproc_init,
 	.tran_fini     = inproc_fini,
 };
-
-#ifndef NNG_ELIDE_DEPRECATED
-int
-nng_inproc_register(void)
-{
-	return (nni_init());
-}
-#endif
 
 void
 nni_sp_inproc_register(void)

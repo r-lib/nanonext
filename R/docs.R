@@ -5,7 +5,7 @@
 #' @description Protocols implemented by \pkg{nanonext}.
 #'
 #' For an authoritative guide please refer to the online documentation for the
-#' NNG library at <https://nng.nanomsg.org/man/>.
+#' NNG library at <https://nng.nanomsg.org/ref/>.
 #'
 #' @section Bus (mesh networks):
 #'
@@ -123,7 +123,7 @@ NULL
 #' @description Transports supported by \pkg{nanonext}.
 #'
 #' For an authoritative guide please refer to the online documentation for the
-#' NNG library at <https://nng.nanomsg.org/man/>.
+#' NNG library at <https://nng.nanomsg.org/ref/>.
 #'
 #' @section Inproc:
 #'
@@ -156,8 +156,8 @@ NULL
 #' *Traditional Names*
 #'
 #' **\[URI, ipc://\]** This transport uses URIs using the scheme ipc://,
-#' followed by a path name in the file system where the socket or named pipe
-#' should be created.
+#' followed by a path name in the file system where the socket should be created,
+#' or on Windows the name of a named pipe.
 #'
 #' \itemize{
 #'   \item On POSIX platforms, the path is taken literally, and is relative to
@@ -170,20 +170,33 @@ NULL
 #'   so a URL of the form ipc://nanonext is fine.
 #' }
 #'
+#' *Windows Named Pipes*
+#'
+#' **\[URI, winpipe://\]** On Windows, the winpipe:// scheme explicitly selects
+#' named pipes. winpipe://nanonext and ipc://nanonext currently refer to the same
+#' named pipe, and both can communicate with applications using ipc://nanonext
+#' under NNG 1.x. However, use of ipc:// for named pipes is transitional: a later
+#' release will use UNIX domain sockets for ipc:// on Windows, as NNG 2 does.
+#' Specify winpipe:// if you require named pipes. Note that nanonext versions
+#' before 2.0.0 do not recognise winpipe://.
+#'
 #' *UNIX Aliases*
 #'
-#' **\[URI, unix://\]** The unix:// scheme is an alias for ipc:// and can be
-#' used inter-changeably, but only on POSIX systems. The purpose of this scheme
-#' is to support a future transport making use of AF_UNIX on Windows systems, at
-#' which time it will be necessary to discriminate between the Named Pipes and
-#' the AF_UNIX based transports.
+#' **\[URI, unix://\]** On POSIX systems, the unix:// scheme is an alias for
+#' ipc:// and can be used interchangeably. On Windows, it selects UNIX domain
+#' sockets (AF_UNIX) and is followed by a file system path of up to 107 bytes, for
+#' example unix://C:\\Temp\\nanonext.sock. This requires Windows build 17063 or
+#' later, and a build of the package using a toolchain that supports AF_UNIX.
+#' Otherwise, error 9 ('Not supported') is returned.
 #'
 #' *Abstract Names*
 #'
 #' **\[URI, abstract://\]** On Linux, this transport also can support abstract
 #' sockets. Abstract sockets use a URI-encoded name after the scheme, which
 #' allows arbitrary values to be conveyed in the path, including embedded NUL
-#' bytes. abstract://nanonext is a valid example URL.
+#' bytes. abstract://nanonext is a valid example URL. A name must be supplied, as
+#' automatic binding to an unused name is not supported: use [random()] to
+#' generate a unique name.
 #'
 #' \itemize{
 #'   \item Abstract sockets do not have any representation in the file system,
@@ -224,10 +237,14 @@ NULL
 #'
 #'   \item The special value of 0 (INADDR_ANY) can be used for a listener to
 #'   indicate that it should listen on all interfaces on the host. A shorthand
-#'   for this form is to either omit the address, or specify the asterisk (*)
-#'   character. For example, the following three URIs are all equivalent, and
-#'   could be used to listen to port 9999 on the host: (1) tcp://0.0.0.0:9999
-#'   (2) tcp://*:9999 (3) tcp://:9999
+#'   for this form is to omit the address. For example, the following URIs could
+#'   both be used to listen to port 9999 on the host: (1) tcp://0.0.0.0:9999 (2)
+#'   tcp://:9999
+#'
+#'   \item An asterisk (*) is not valid as a wildcard address, and a dial URL
+#'   cannot specify the local address to connect from. Both return error 15
+#'   ('Address invalid'). This applies equally to the TLS and WebSocket
+#'   transports.
 #' }
 #'
 #' @section TLS:

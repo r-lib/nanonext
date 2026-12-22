@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -8,7 +8,11 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "aio.h"
+#include "defs.h"
+#include "message.h"
+#include "reap.h"
+#include "taskq.h"
 
 #include <limits.h>
 #include <string.h>
@@ -20,6 +24,7 @@ struct nni_aio_expire_q {
 	nni_thr  eq_thr;
 	nni_time eq_next;
 	bool     eq_exit;
+	bool     eq_stop;
 };
 
 static nni_aio_expire_q **nni_aio_expire_q_list;
@@ -40,6 +45,7 @@ nni_aio_init(nni_aio *aio, nni_cb cb, void *arg)
 	nni_task_init(&aio->a_task, NULL, cb, arg);
 	aio->a_expire  = NNI_TIME_NEVER;
 	aio->a_timeout = NNG_DURATION_INFINITE;
+	aio->a_init    = true;
 	aio->a_expire_q =
 	    nni_aio_expire_q_list[nni_random() % nni_aio_expire_q_cnt];
 }
@@ -47,32 +53,32 @@ nni_aio_init(nni_aio *aio, nni_cb cb, void *arg)
 void
 nni_aio_fini(nni_aio *aio)
 {
-	nni_aio_cancel_fn fn;
-	void             *arg;
-	nni_aio_expire_q *eq = aio->a_expire_q;
+	if (aio != NULL && aio->a_init) {
+		nni_aio_cancel_fn fn;
+		void             *arg;
+		nni_aio_expire_q *eq = aio->a_expire_q;
 
-	nni_mtx_lock(&eq->eq_mtx);
-	aio->a_stop = true;
-	while (aio->a_expiring) {
-		nni_cv_wait(&eq->eq_cv);
+		nni_mtx_lock(&eq->eq_mtx);
+		aio->a_stop = true;
+		while (aio->a_expiring || aio->a_finishing) {
+			nni_cv_wait(&eq->eq_cv);
+		}
+		nni_aio_expire_rm(aio);
+		fn                = aio->a_cancel_fn;
+		arg               = aio->a_cancel_arg;
+		aio->a_cancel_fn  = NULL;
+		aio->a_cancel_arg = NULL;
+		nni_mtx_unlock(&eq->eq_mtx);
+
+		if (fn != NULL) {
+			fn(aio, arg, NNG_ESTOPPED);
+		}
+
+		nni_task_fini(&aio->a_task);
 	}
-	nni_aio_expire_rm(aio);
-	fn                = aio->a_cancel_fn;
-	arg               = aio->a_cancel_arg;
-	aio->a_cancel_fn  = NULL;
-	aio->a_cancel_arg = NULL;
-	nni_mtx_unlock(&eq->eq_mtx);
-
-	if (fn != NULL) {
-		fn(aio, arg, NNG_ECLOSED);
-	} else {
-		nni_task_abort(&aio->a_task);
-	}
-
-	nni_task_fini(&aio->a_task);
 }
 
-int
+nng_err
 nni_aio_alloc(nni_aio **aio_p, nni_cb cb, void *arg)
 {
 	nni_aio *aio;
@@ -82,7 +88,7 @@ nni_aio_alloc(nni_aio **aio_p, nni_cb cb, void *arg)
 	}
 	nni_aio_init(aio, cb, arg);
 	*aio_p = aio;
-	return (0);
+	return (NNG_OK);
 }
 
 void
@@ -103,12 +109,12 @@ nni_aio_free_cb(void *aio)
 void
 nni_aio_reap(nni_aio *aio)
 {
-	if (aio != NULL) {
+	if (aio != NULL && aio->a_init) {
 		nni_reap(&aio_reap_list, aio);
 	}
 }
 
-int
+nng_err
 nni_aio_set_iov(nni_aio *aio, unsigned nio, const nni_iov *iov)
 {
 
@@ -122,28 +128,31 @@ nni_aio_set_iov(nni_aio *aio, unsigned nio, const nni_iov *iov)
 		}
 	}
 	aio->a_nio = nio;
-	return (0);
+	return (NNG_OK);
 }
 
 void
 nni_aio_stop(nni_aio *aio)
 {
-	if (aio != NULL) {
+	if (aio != NULL && aio->a_init) {
 		nni_aio_cancel_fn fn;
 		void             *arg;
 		nni_aio_expire_q *eq = aio->a_expire_q;
 
 		nni_mtx_lock(&eq->eq_mtx);
+		aio->a_stop = true;
+		while (aio->a_expiring || aio->a_finishing) {
+			nni_cv_wait(&eq->eq_cv);
+		}
 		nni_aio_expire_rm(aio);
 		fn                = aio->a_cancel_fn;
 		arg               = aio->a_cancel_arg;
 		aio->a_cancel_fn  = NULL;
 		aio->a_cancel_arg = NULL;
-		aio->a_stop       = true;
 		nni_mtx_unlock(&eq->eq_mtx);
 
 		if (fn != NULL) {
-			fn(aio, arg, NNG_ECANCELED);
+			fn(aio, arg, NNG_ESTOPPED);
 		}
 
 		nni_aio_wait(aio);
@@ -153,7 +162,7 @@ nni_aio_stop(nni_aio *aio)
 void
 nni_aio_close(nni_aio *aio)
 {
-	if (aio != NULL) {
+	if (aio != NULL && aio->a_init) {
 		nni_aio_cancel_fn fn;
 		void             *arg;
 		nni_aio_expire_q *eq = aio->a_expire_q;
@@ -168,7 +177,7 @@ nni_aio_close(nni_aio *aio)
 		nni_mtx_unlock(&eq->eq_mtx);
 
 		if (fn != NULL) {
-			fn(aio, arg, NNG_ECLOSED);
+			fn(aio, arg, NNG_ESTOPPED);
 		}
 	}
 }
@@ -239,7 +248,7 @@ nni_aio_get_output(nni_aio *aio, unsigned index)
 	return (NULL);
 }
 
-int
+nng_err
 nni_aio_result(nni_aio *aio)
 {
 	return (aio->a_result);
@@ -254,7 +263,9 @@ nni_aio_count(nni_aio *aio)
 void
 nni_aio_wait(nni_aio *aio)
 {
-	nni_task_wait(&aio->a_task);
+	if (aio != NULL && aio->a_expire_q != NULL) {
+		nni_task_wait(&aio->a_task);
+	}
 }
 
 bool
@@ -263,48 +274,37 @@ nni_aio_busy(nni_aio *aio)
 	return (nni_task_busy(&aio->a_task));
 }
 
-int
-nni_aio_begin(nni_aio *aio)
+void
+nni_aio_reset(nni_aio *aio)
 {
-	nni_aio_expire_q *eq = aio->a_expire_q;
-
-	nni_mtx_lock(&eq->eq_mtx);
-	NNI_ASSERT(!nni_aio_list_active(aio));
-	NNI_ASSERT(aio->a_cancel_fn == NULL);
-	NNI_ASSERT(!nni_list_node_active(&aio->a_expire_node));
+	aio->a_result           = NNG_OK;
+	aio->a_count            = 0;
+	aio->a_abort            = NNG_OK;
+	aio->a_expire_ok        = false;
+	aio->a_sleep            = false;
+	aio->a_skipped_callback = NULL;
 
 	for (unsigned i = 0; i < NNI_NUM_ELEMENTS(aio->a_outputs); i++) {
 		aio->a_outputs[i] = NULL;
 	}
-	aio->a_result    = 0;
-	aio->a_count     = 0;
-	aio->a_cancel_fn = NULL;
-	aio->a_abort     = false;
-
-	if (aio->a_stop) {
-		aio->a_result    = NNG_ECANCELED;
-		aio->a_cancel_fn = NULL;
-		aio->a_expire    = NNI_TIME_NEVER;
-		aio->a_sleep     = false;
-		aio->a_expire_ok = false;
-		nni_mtx_unlock(&eq->eq_mtx);
-
-		return (NNG_ECANCELED);
-	}
-	nni_task_prep(&aio->a_task);
-	nni_mtx_unlock(&eq->eq_mtx);
-	return (0);
 }
 
-int
-nni_aio_schedule(nni_aio *aio, nni_aio_cancel_fn cancel, void *data)
+static bool
+nni_aio_start_impl(
+    nni_aio *aio, nni_aio_cancel_fn cancel, void *data, bool allow_zero)
 {
-	nni_aio_expire_q *eq = aio->a_expire_q;
+	nni_aio_expire_q *eq      = aio->a_expire_q;
+	bool              timeout = false;
 
-	if ((!aio->a_sleep) && (!aio->a_use_expire)) {
+	if (!aio->a_sleep && !aio->a_use_expire) {
 		switch (aio->a_timeout) {
 		case NNG_DURATION_ZERO:
-			return (NNG_ETIMEDOUT);
+			if (allow_zero) {
+				aio->a_expire = NNI_TIME_NEVER;
+			} else {
+				timeout = true;
+			}
+			break;
 		case NNG_DURATION_INFINITE:
 		case NNG_DURATION_DEFAULT:
 			aio->a_expire = NNI_TIME_NEVER;
@@ -313,78 +313,162 @@ nni_aio_schedule(nni_aio *aio, nni_aio_cancel_fn cancel, void *data)
 			aio->a_expire = nni_clock() + aio->a_timeout;
 			break;
 		}
+	} else if (aio->a_use_expire && aio->a_expire <= nni_clock()) {
+		timeout = true;
 	}
+	if (!aio->a_sleep) {
+		aio->a_expire_ok = false;
+	}
+
+	aio->a_skipped_callback = NULL;
+
+	nni_task_prep(&aio->a_task);
 
 	nni_mtx_lock(&eq->eq_mtx);
-	if (aio->a_abort) {
-		int rv = aio->a_result;
+	NNI_ASSERT(!aio->a_stopped);
+	if (aio->a_stop || eq->eq_stop) {
+		aio->a_stop      = true;
+		aio->a_sleep     = false;
+		aio->a_expire_ok = false;
+		aio->a_count     = 0;
+		aio->a_result    = NNG_ESTOPPED;
+		aio->a_stopped   = true;
 		nni_mtx_unlock(&eq->eq_mtx);
-		return (rv);
+		nni_task_dispatch(&aio->a_task);
+		return (false);
 	}
-
-	if (aio->a_stop) {
+	if (aio->a_abort != NNG_OK) {
+		aio->a_result    = aio->a_abort;
+		aio->a_sleep     = false;
+		aio->a_abort     = NNG_OK;
+		aio->a_expire_ok = false;
+		aio->a_count     = 0;
 		nni_mtx_unlock(&eq->eq_mtx);
-		return (NNG_ECLOSED);
+		nni_task_dispatch(&aio->a_task);
+		return (false);
+	}
+	aio->a_result = NNG_OK;
+	if (timeout) {
+		aio->a_sleep     = false;
+		aio->a_result    = aio->a_expire_ok ? NNG_OK : NNG_ETIMEDOUT;
+		aio->a_expire_ok = false;
+		aio->a_count     = 0;
+		nni_mtx_unlock(&eq->eq_mtx);
+		nni_task_dispatch(&aio->a_task);
+		return (false);
 	}
 
 	NNI_ASSERT(aio->a_cancel_fn == NULL);
 	aio->a_cancel_fn  = cancel;
 	aio->a_cancel_arg = data;
+	aio->a_started    = true;
 
 	if ((aio->a_expire != NNI_TIME_NEVER) && (cancel != NULL)) {
 		nni_aio_expire_add(aio);
 	}
 	nni_mtx_unlock(&eq->eq_mtx);
-	return (0);
+	return (true);
+}
+
+bool
+nni_aio_start(nni_aio *aio, nni_aio_cancel_fn cancel, void *data)
+{
+	return (nni_aio_start_impl(aio, cancel, data, false));
+}
+
+bool
+nni_aio_start_immediate(nni_aio *aio, nni_aio_cancel_fn cancel, void *data)
+{
+	return (nni_aio_start_impl(aio, cancel, data, true));
 }
 
 void
-nni_aio_abort(nni_aio *aio, int rv)
+nni_aio_abort(nni_aio *aio, nng_err rv)
 {
-	nni_aio_cancel_fn fn;
-	void             *arg;
-	nni_aio_expire_q *eq = aio->a_expire_q;
+	if (aio != NULL && aio->a_init) {
+		nni_aio_cancel_fn fn;
+		void             *arg;
+		nni_aio_expire_q *eq = aio->a_expire_q;
 
-	nni_mtx_lock(&eq->eq_mtx);
-	nni_aio_expire_rm(aio);
-	fn                = aio->a_cancel_fn;
-	arg               = aio->a_cancel_arg;
-	aio->a_cancel_fn  = NULL;
-	aio->a_cancel_arg = NULL;
-	if (fn == NULL) {
-		aio->a_abort  = true;
-		aio->a_result = rv;
-	}
-	nni_mtx_unlock(&eq->eq_mtx);
+		nni_mtx_lock(&eq->eq_mtx);
+		nni_aio_expire_rm(aio);
+		fn                = aio->a_cancel_fn;
+		arg               = aio->a_cancel_arg;
+		aio->a_cancel_fn  = NULL;
+		aio->a_cancel_arg = NULL;
+		if (fn == NULL) {
+			aio->a_abort = rv;
+		}
+		nni_mtx_unlock(&eq->eq_mtx);
 
-	if (fn != NULL) {
-		fn(aio, arg, rv);
+		if (fn != NULL) {
+			fn(aio, arg, rv);
+		}
 	}
 }
 
 static void
 nni_aio_finish_impl(
-    nni_aio *aio, int rv, size_t count, nni_msg *msg, bool sync)
+    nni_aio *aio, nng_err rv, size_t count, nni_msg *msg, bool sync)
 {
 	nni_aio_expire_q *eq = aio->a_expire_q;
+	bool             *skipped_cb;
+	bool              started;
+	bool              stopped;
+	bool              finishing = false;
 
 	nni_mtx_lock(&eq->eq_mtx);
 
+	started        = aio->a_started;
+	aio->a_started = false;
+	stopped        = aio->a_stop;
+	if (stopped) {
+		aio->a_count  = 0;
+		aio->a_result = NNG_ESTOPPED;
+		if (msg) {
+			nni_msg_free(msg);
+		}
+	} else {
+		aio->a_count  = count;
+		aio->a_result = rv;
+		if (msg) {
+			aio->a_msg = msg;
+		}
+	}
 	nni_aio_expire_rm(aio);
-	aio->a_result     = rv;
-	aio->a_count      = count;
 	aio->a_cancel_fn  = NULL;
 	aio->a_cancel_arg = NULL;
-	if (msg) {
-		aio->a_msg = msg;
-	}
 
-	aio->a_expire     = NNI_TIME_NEVER;
-	aio->a_sleep      = false;
-	aio->a_use_expire = false;
+	aio->a_expire           = NNI_TIME_NEVER;
+	aio->a_sleep            = false;
+	aio->a_use_expire       = false;
+	skipped_cb              = aio->a_skipped_callback;
+	aio->a_skipped_callback = NULL;
+
+	if (!started) {
+		if (skipped_cb != NULL) {
+			*skipped_cb = true;
+			skipped_cb  = NULL;
+		} else if (!stopped) {
+			aio->a_finishing = true;
+			finishing        = true;
+		}
+	}
 	nni_mtx_unlock(&eq->eq_mtx);
 
-	if (sync) {
+	if (finishing) {
+		nni_task_prep(&aio->a_task);
+		nni_mtx_lock(&eq->eq_mtx);
+		aio->a_finishing = false;
+		nni_cv_wake(&eq->eq_cv);
+		nni_mtx_unlock(&eq->eq_mtx);
+	}
+
+	if (skipped_cb != NULL) {
+		*skipped_cb = true;
+	} else if (!started && stopped) {
+		return;
+	} else if (sync) {
 		nni_task_exec(&aio->a_task);
 	} else {
 		nni_task_dispatch(&aio->a_task);
@@ -392,19 +476,19 @@ nni_aio_finish_impl(
 }
 
 void
-nni_aio_finish(nni_aio *aio, int result, size_t count)
+nni_aio_finish(nni_aio *aio, nng_err result, size_t count)
 {
 	nni_aio_finish_impl(aio, result, count, NULL, false);
 }
 
 void
-nni_aio_finish_sync(nni_aio *aio, int result, size_t count)
+nni_aio_finish_sync(nni_aio *aio, nng_err result, size_t count)
 {
 	nni_aio_finish_impl(aio, result, count, NULL, true);
 }
 
 void
-nni_aio_finish_error(nni_aio *aio, int result)
+nni_aio_finish_error(nni_aio *aio, nng_err result)
 {
 	nni_aio_finish_impl(aio, result, 0, NULL, false);
 }
@@ -414,6 +498,20 @@ nni_aio_finish_msg(nni_aio *aio, nni_msg *msg)
 {
 	NNI_ASSERT(msg != NULL);
 	nni_aio_finish_impl(aio, 0, nni_msg_len(msg), msg, false);
+}
+
+void
+nni_aio_finish_msg_sync(nni_aio *aio, nni_msg *msg)
+{
+	NNI_ASSERT(msg != NULL);
+	nni_aio_finish_impl(aio, 0, nni_msg_len(msg), msg, true);
+}
+
+void
+nni_aio_skip_callback(nni_aio *aio, bool *skipped_callback)
+{
+	*skipped_callback       = false;
+	aio->a_skipped_callback = skipped_callback;
 }
 
 void
@@ -449,13 +547,23 @@ nni_aio_completions_init(nni_aio_completions *clp)
 
 void
 nni_aio_completions_add(
-    nni_aio_completions *clp, nni_aio *aio, int result, size_t count)
+    nni_aio_completions *clp, nni_aio *aio, nng_err result, size_t count)
 {
 	NNI_ASSERT(!nni_aio_list_active(aio));
 	aio->a_reap_node.rn_next = *clp;
 	aio->a_result            = result;
 	aio->a_count             = count;
+	aio->a_completion_msg    = NULL;
 	*clp                     = aio;
+}
+
+void
+nni_aio_completions_add_msg(
+    nni_aio_completions *clp, nni_aio *aio, nni_msg *msg)
+{
+	NNI_ASSERT(msg != NULL);
+	nni_aio_completions_add(clp, aio, NNG_OK, nni_msg_len(msg));
+	aio->a_completion_msg = msg;
 }
 
 void
@@ -466,9 +574,13 @@ nni_aio_completions_run(nni_aio_completions *clp)
 	*clp        = NULL;
 
 	while ((aio = cl) != NULL) {
+		nni_msg *msg = aio->a_completion_msg;
+
 		cl                       = (void *) aio->a_reap_node.rn_next;
 		aio->a_reap_node.rn_next = NULL;
-		nni_aio_finish_sync(aio, aio->a_result, aio->a_count);
+		aio->a_completion_msg    = NULL;
+		nni_aio_finish_impl(
+		    aio, aio->a_result, aio->a_count, msg, true);
 	}
 }
 
@@ -508,7 +620,7 @@ nni_aio_expire_loop(void *arg)
 
 	for (;;) {
 		nni_aio *aio;
-		int      rv;
+		nng_err  rv;
 		nni_time next;
 
 		next = q->eq_next;
@@ -519,14 +631,14 @@ nni_aio_expire_loop(void *arg)
 			nni_mtx_unlock(mtx);
 			return;
 		}
-		if (now < next) {
+		if (now < next && !(q->eq_stop && aio != NULL)) {
 			nni_cv_until(cv, next);
 			continue;
 		}
 		q->eq_next = NNI_TIME_NEVER;
 		exp_idx    = 0;
 		while (aio != NULL) {
-			if ((aio->a_expire < now) &&
+			if ((q->eq_stop || aio->a_expire <= now) &&
 			    (exp_idx < NNI_EXPIRE_BATCH)) {
 				nni_aio *nxt;
 
@@ -545,7 +657,15 @@ nni_aio_expire_loop(void *arg)
 
 		for (uint32_t i = 0; i < exp_idx; i++) {
 			aio = expires[i];
-			rv  = aio->a_expire_ok ? 0 : NNG_ETIMEDOUT;
+			if (q->eq_stop) {
+				rv          = NNG_ESTOPPED;
+				aio->a_stop = true;
+			} else if (aio->a_expire_ok) {
+				aio->a_expire_ok = false;
+				rv               = 0;
+			} else {
+				rv = NNG_ETIMEDOUT;
+			}
 
 			nni_aio_cancel_fn cancel_fn  = aio->a_cancel_fn;
 			void             *cancel_arg = aio->a_cancel_arg;
@@ -553,7 +673,12 @@ nni_aio_expire_loop(void *arg)
 			aio->a_cancel_fn  = NULL;
 			aio->a_cancel_arg = NULL;
 
-			if (cancel_fn != NULL) {
+			if (aio->a_sleep) {
+				aio->a_result  = rv;
+				aio->a_sleep   = false;
+				aio->a_started = false;
+				nni_task_dispatch(&aio->a_task);
+			} else if (cancel_fn != NULL) {
 				nni_mtx_unlock(mtx);
 				cancel_fn(aio, cancel_arg, rv);
 				nni_mtx_lock(mtx);
@@ -561,10 +686,6 @@ nni_aio_expire_loop(void *arg)
 			aio->a_expiring = false;
 		}
 		nni_cv_wake(cv);
-
-		if (now < q->eq_next) {
-			nni_cv_until(cv, q->eq_next);
-		}
 	}
 }
 
@@ -642,12 +763,14 @@ nni_aio_iov_advance(nni_aio *aio, size_t n)
 		for (unsigned i = 0; i < aio->a_nio; i++) {
 			aio->a_iov[i] = aio->a_iov[i + 1];
 		}
+		aio->a_iov[aio->a_nio].iov_buf = NULL;
+		aio->a_iov[aio->a_nio].iov_len = 0;
 	}
 	return (residual);
 }
 
 static void
-nni_sleep_cancel(nng_aio *aio, void *arg, int rv)
+nni_sleep_cancel(nng_aio *aio, void *arg, nng_err rv)
 {
 	NNI_ARG_UNUSED(arg);
 	nni_aio_expire_q *eq = aio->a_expire_q;
@@ -668,10 +791,7 @@ nni_sleep_cancel(nng_aio *aio, void *arg, int rv)
 void
 nni_sleep_aio(nng_duration ms, nng_aio *aio)
 {
-	int rv;
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 	aio->a_expire_ok = true;
 	aio->a_sleep     = true;
 	switch (aio->a_timeout) {
@@ -679,16 +799,32 @@ nni_sleep_aio(nng_duration ms, nng_aio *aio)
 	case NNG_DURATION_INFINITE:
 		break;
 	default:
-		if (ms > aio->a_timeout) {
+		if ((ms == NNG_DURATION_INFINITE) || (ms > aio->a_timeout)) {
 			aio->a_expire_ok = false;
 			ms               = aio->a_timeout;
 		}
 	}
-	aio->a_expire = nni_clock() + ms;
+	aio->a_expire =
+	    ms == NNG_DURATION_INFINITE ? NNI_TIME_NEVER : nni_clock() + ms;
 
-	if ((rv = nni_aio_schedule(aio, nni_sleep_cancel, NULL)) != 0) {
-		nni_aio_finish_error(aio, rv);
+	(void) nni_aio_start(aio, nni_sleep_cancel, NULL);
+}
+
+static bool
+nni_aio_expire_q_stop(nni_aio_expire_q *eq)
+{
+	bool result = false;
+	if (eq != NULL) {
+		nni_mtx_lock(&eq->eq_mtx);
+		eq->eq_stop = true;
+		nni_cv_wake(&eq->eq_cv);
+		while (!nni_list_empty(&eq->eq_list)) {
+			result = true;
+			nni_cv_wait(&eq->eq_cv);
+		}
+		nni_mtx_unlock(&eq->eq_mtx);
 	}
+	return (result);
 }
 
 static void
@@ -697,6 +833,7 @@ nni_aio_expire_q_free(nni_aio_expire_q *eq)
 	if (eq == NULL) {
 		return;
 	}
+	NNI_ASSERT(eq->eq_stop);
 	if (!eq->eq_exit) {
 		nni_mtx_lock(&eq->eq_mtx);
 		eq->eq_exit = true;
@@ -725,12 +862,25 @@ nni_aio_expire_q_alloc(void)
 	eq->eq_exit = false;
 
 	if (nni_thr_init(&eq->eq_thr, nni_aio_expire_loop, eq) != 0) {
+		(void) nni_aio_expire_q_stop(eq);
 		nni_aio_expire_q_free(eq);
 		return (NULL);
 	}
 
 	nni_thr_run(&eq->eq_thr);
 	return (eq);
+}
+
+bool
+nni_aio_sys_drain(void)
+{
+	bool result = false;
+	for (int i = 0; i < nni_aio_expire_q_cnt; i++) {
+		if (nni_aio_expire_q_stop(nni_aio_expire_q_list[i])) {
+			result = true;
+		}
+	}
+	return (result);
 }
 
 void
@@ -745,25 +895,14 @@ nni_aio_sys_fini(void)
 	nni_aio_expire_q_list = NULL;
 }
 
-int
-nni_aio_sys_init(void)
+nng_err
+nni_aio_sys_init(nng_init_params *params)
 {
-	int num_thr;
-	int max_thr;
+	int16_t num_thr;
+	int16_t max_thr;
 
-#ifndef NNG_MAX_EXPIRE_THREADS
-#define NNG_MAX_EXPIRE_THREADS 8
-#endif
-
-#ifndef NNG_NUM_EXPIRE_THREADS
-#define NNG_NUM_EXPIRE_THREADS (nni_plat_ncpu())
-#endif
-
-	max_thr = (int) nni_init_get_param(
-	    NNG_INIT_MAX_EXPIRE_THREADS, NNG_MAX_EXPIRE_THREADS);
-
-	num_thr = (int) nni_init_get_param(
-	    NNG_INIT_NUM_EXPIRE_THREADS, NNG_NUM_EXPIRE_THREADS);
+	max_thr = params->max_expire_threads;
+	num_thr = params->num_expire_threads;
 
 	if ((max_thr > 0) && (num_thr > max_thr)) {
 		num_thr = max_thr;
@@ -771,18 +910,22 @@ nni_aio_sys_init(void)
 	if (num_thr < 1) {
 		num_thr = 1;
 	}
-	nni_init_set_effective(NNG_INIT_NUM_EXPIRE_THREADS, num_thr);
+	params->num_expire_threads = num_thr;
 	nni_aio_expire_q_list =
 	    nni_zalloc(sizeof(nni_aio_expire_q *) * num_thr);
+	if (nni_aio_expire_q_list == NULL) {
+		return (NNG_ENOMEM);
+	}
 	nni_aio_expire_q_cnt = num_thr;
 	for (int i = 0; i < num_thr; i++) {
 		nni_aio_expire_q *eq;
 		if ((eq = nni_aio_expire_q_alloc()) == NULL) {
+			(void) nni_aio_sys_drain();
 			nni_aio_sys_fini();
 			return (NNG_ENOMEM);
 		}
 		nni_aio_expire_q_list[i] = eq;
 	}
 
-	return (0);
+	return (NNG_OK);
 }

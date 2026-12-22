@@ -1,5 +1,5 @@
 //
-// Copyright 2024 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 Devolutions <info@devolutions.net>
 //
@@ -9,15 +9,13 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "../../core/nng_impl.h"
 
 #include "win_tcp.h"
 
-#include <malloc.h>
 #include <stdio.h>
 
 struct nni_tcp_dialer {
-	LPFN_CONNECTEX   connectex;
 	nni_list         aios;
 	bool             closed;
 	bool             nodelay;
@@ -32,35 +30,13 @@ int
 nni_tcp_dialer_init(nni_tcp_dialer **dp)
 {
 	nni_tcp_dialer *d;
-	int             rv;
-	SOCKET          s;
-	DWORD           nbytes;
-	GUID            guid = WSAID_CONNECTEX;
 
 	if ((d = NNI_ALLOC_STRUCT(d)) == NULL) {
 		return (NNG_ENOMEM);
 	}
-	ZeroMemory(d, sizeof(*d));
 	nni_mtx_init(&d->mtx);
 	nni_aio_list_init(&d->aios);
-
-	s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-	if (s == INVALID_SOCKET) {
-		rv = nni_win_error(GetLastError());
-		nni_tcp_dialer_fini(d);
-		return (rv);
-	}
-
-	if (WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
-	        sizeof(guid), &d->connectex, sizeof(d->connectex), &nbytes,
-	        NULL, NULL) == SOCKET_ERROR) {
-		rv = nni_win_error(GetLastError());
-		closesocket(s);
-		nni_tcp_dialer_fini(d);
-		return (rv);
-	}
-
-	closesocket(s);
+	d->nodelay = true;
 
 	*dp = d;
 	return (0);
@@ -92,13 +68,19 @@ static nni_reap_list tcp_dialer_reap_list = {
 };
 
 void
-nni_tcp_dialer_fini(nni_tcp_dialer *d)
+nni_tcp_dialer_stop(nni_tcp_dialer *d)
 {
 	nni_tcp_dialer_close(d);
+}
+
+void
+nni_tcp_dialer_fini(nni_tcp_dialer *d)
+{
+	nni_tcp_dialer_stop(d);
 	nni_mtx_lock(&d->mtx);
 	if (!nni_list_empty(&d->aios)) {
 		nni_mtx_unlock(&d->mtx);
-		nni_reap(&tcp_dialer_reap_list, nni_tcp_dialer_fini);
+		nni_reap(&tcp_dialer_reap_list, d);
 		return;
 	}
 	nni_mtx_unlock(&d->mtx);
@@ -108,7 +90,7 @@ nni_tcp_dialer_fini(nni_tcp_dialer *d)
 }
 
 static void
-tcp_dial_cancel(nni_aio *aio, void *arg, int rv)
+tcp_dial_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	nni_tcp_dialer *d = arg;
 	nni_tcp_conn   *c;
@@ -151,11 +133,14 @@ tcp_dial_cb(nni_win_io *io, int rv, size_t cnt)
 	nni_mtx_unlock(&d->mtx);
 
 	if (rv != 0) {
+		nng_stream_close(&c->ops);
+		nng_stream_stop(&c->ops);
 		nng_stream_free(&c->ops);
 		nni_aio_finish_error(aio, rv);
 	} else {
-		DWORD yes = 1;
-		int   len;
+		DWORD            yes = 1;
+		int              len;
+		SOCKADDR_STORAGE sa;
 
 		(void) setsockopt(c->s, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT,
 		    (char *) &yes, sizeof(yes));
@@ -166,8 +151,13 @@ tcp_dial_cb(nni_win_io *io, int rv, size_t cnt)
 		(void) setsockopt(
 		    c->s, IPPROTO_TCP, TCP_NODELAY, (char *) &nd, sizeof(nd));
 
-		len = sizeof(SOCKADDR_STORAGE);
-		(void) getsockname(c->s, (SOCKADDR *) &c->sockname, &len);
+		len = sizeof(sa);
+		(void) getsockname(c->s, (SOCKADDR *) &sa, &len);
+		nni_win_sockaddr2nn(&c->sockname, &sa, len);
+
+		len = sizeof(sa);
+		(void) getpeername(c->s, (SOCKADDR *) &sa, &len);
+		nni_win_sockaddr2nn(&c->peername, &sa, len);
 
 		nni_aio_set_output(aio, 0, c);
 		nni_aio_finish(aio, 0, 0);
@@ -178,32 +168,30 @@ void
 nni_tcp_dial(nni_tcp_dialer *d, const nni_sockaddr *sa, nni_aio *aio)
 {
 	SOCKET           s;
-	SOCKADDR_STORAGE ss;
+	SOCKADDR_STORAGE peername;
+	SOCKADDR_STORAGE sockname;
 	int              len;
 	nni_tcp_conn    *c;
 	int              rv;
 
-	if (nni_aio_begin(aio) != 0) {
-		return;
-	}
+	nni_aio_reset(aio);
 
-	if ((len = nni_win_nn2sockaddr(&ss, sa)) <= 0) {
+	if ((len = nni_win_nn2sockaddr(&peername, sa)) <= 0) {
 		nni_aio_finish_error(aio, NNG_EADDRINVAL);
 		return;
 	}
 
-	if ((s = socket(ss.ss_family, SOCK_STREAM, 0)) == INVALID_SOCKET) {
+	if ((s = socket(peername.ss_family, SOCK_STREAM, 0)) ==
+	    INVALID_SOCKET) {
 		nni_aio_finish_error(aio, nni_win_error(GetLastError()));
 		return;
 	}
 
-	if ((rv = nni_win_tcp_init(&c, s)) != 0) {
+	if ((rv = nni_win_tcp_init(&c, s, false)) != 0) {
 		nng_stream_free(&c->ops);
 		nni_aio_finish_error(aio, rv);
 		return;
 	}
-
-	c->peername = ss;
 
 	nni_win_io_init(&c->conn_io, tcp_dial_cb, c);
 
@@ -217,12 +205,13 @@ nni_tcp_dial(nni_tcp_dialer *d, const nni_sockaddr *sa, nni_aio *aio)
 
 	if (d->srclen != 0) {
 		len = (int) d->srclen;
+		memcpy(&sockname, &d->src, len);
 		memcpy(&c->sockname, &d->src, len);
 	} else {
-		ZeroMemory(&c->sockname, sizeof(c->sockname));
-		c->sockname.ss_family = ss.ss_family;
+		ZeroMemory(&sockname, sizeof(sockname));
+		sockname.ss_family = peername.ss_family;
 	}
-	if (bind(s, (SOCKADDR *) &c->sockname, len) != 0) {
+	if (bind(s, (SOCKADDR *) &sockname, len) != 0) {
 		rv = nni_win_error(GetLastError());
 		nni_mtx_unlock(&d->mtx);
 		nng_stream_free(&c->ops);
@@ -230,19 +219,20 @@ nni_tcp_dial(nni_tcp_dialer *d, const nni_sockaddr *sa, nni_aio *aio)
 		return;
 	}
 
-	c->dialer = d;
-	nni_aio_set_prov_data(aio, c);
-	if ((rv = nni_aio_schedule(aio, tcp_dial_cancel, d)) != 0) {
+	nni_win_sockaddr2nn(&c->sockname, &sockname, sizeof(sockname));
+
+	if (!nni_aio_start(aio, tcp_dial_cancel, d)) {
 		nni_mtx_unlock(&d->mtx);
 		nng_stream_free(&c->ops);
-		nni_aio_finish_error(aio, rv);
 		return;
 	}
+	nni_aio_set_prov_data(aio, c);
+	c->dialer   = d;
 	c->conn_aio = aio;
 	nni_aio_list_append(&d->aios, aio);
 
-	if (!d->connectex(s, (struct sockaddr *) &c->peername, len, NULL, 0,
-	        NULL, &c->conn_io.olpd)) {
+	if (!nni_win_connectex(
+	        s, (SOCKADDR *) &peername, len, &c->conn_io.olpd)) {
 		if ((rv = GetLastError()) != ERROR_IO_PENDING) {
 			nni_aio_list_remove(aio);
 			nni_mtx_unlock(&d->mtx);
@@ -254,14 +244,15 @@ nni_tcp_dial(nni_tcp_dialer *d, const nni_sockaddr *sa, nni_aio *aio)
 	nni_mtx_unlock(&d->mtx);
 }
 
-static int
+static nng_err
 tcp_dialer_set_nodelay(void *arg, const void *buf, size_t sz, nni_type t)
 {
 	nni_tcp_dialer *d = arg;
-	int             rv;
+	nng_err         rv;
 	bool            b;
 
-	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != 0) || (d == NULL)) {
+	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != NNG_OK) ||
+	    (d == NULL)) {
 		return (rv);
 	}
 	nni_mtx_lock(&d->mtx);
@@ -270,7 +261,7 @@ tcp_dialer_set_nodelay(void *arg, const void *buf, size_t sz, nni_type t)
 	return (0);
 }
 
-static int
+static nng_err
 tcp_dialer_get_nodelay(void *arg, void *buf, size_t *szp, nni_type t)
 {
 	bool            b;
@@ -281,14 +272,15 @@ tcp_dialer_get_nodelay(void *arg, void *buf, size_t *szp, nni_type t)
 	return (nni_copyout_bool(b, buf, szp, t));
 }
 
-static int
+static nng_err
 tcp_dialer_set_keepalive(void *arg, const void *buf, size_t sz, nni_type t)
 {
 	nni_tcp_dialer *d = arg;
-	int             rv;
+	nng_err         rv;
 	bool            b;
 
-	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != 0) || (d == NULL)) {
+	if (((rv = nni_copyin_bool(&b, buf, sz, t)) != NNG_OK) ||
+	    (d == NULL)) {
 		return (rv);
 	}
 	nni_mtx_lock(&d->mtx);
@@ -297,7 +289,7 @@ tcp_dialer_set_keepalive(void *arg, const void *buf, size_t sz, nni_type t)
 	return (0);
 }
 
-static int
+static nng_err
 tcp_dialer_get_keepalive(void *arg, void *buf, size_t *szp, nni_type t)
 {
 	bool            b;
@@ -308,37 +300,17 @@ tcp_dialer_get_keepalive(void *arg, void *buf, size_t *szp, nni_type t)
 	return (nni_copyout_bool(b, buf, szp, t));
 }
 
-static int
-tcp_dialer_get_locaddr(void *arg, void *buf, size_t *szp, nni_type t)
+int
+nni_tcp_dialer_bind(nni_tcp_dialer *d, const nng_sockaddr *sa)
 {
-	nni_tcp_dialer *d = arg;
-	nng_sockaddr    sa;
-
-	nni_mtx_lock(&d->mtx);
-	if (nni_win_sockaddr2nn(&sa, &d->src) != 0) {
-		sa.s_family = NNG_AF_UNSPEC;
-	}
-	nni_mtx_unlock(&d->mtx);
-	return (nni_copyout_sockaddr(&sa, buf, szp, t));
-}
-
-static int
-tcp_dialer_set_locaddr(void *arg, const void *buf, size_t sz, nni_type t)
-{
-	nni_tcp_dialer     *d = arg;
-	nng_sockaddr        sa;
 	SOCKADDR_STORAGE    ss;
 	struct sockaddr_in *sin;
 	size_t              sslen;
-	int                 rv;
 #ifdef NNG_ENABLE_IPV6
 	struct sockaddr_in6 *sin6;
 #endif
 
-	if ((rv = nni_copyin_sockaddr(&sa, buf, sz, t)) != 0) {
-		return (rv);
-	}
-	if ((sslen = nni_win_nn2sockaddr(&ss, &sa)) == 0) {
+	if ((sslen = nni_win_nn2sockaddr(&ss, sa)) == 0) {
 		return (NNG_EADDRINVAL);
 	}
 	switch (ss.ss_family) {
@@ -369,15 +341,10 @@ tcp_dialer_set_locaddr(void *arg, const void *buf, size_t sz, nni_type t)
 		d->srclen = sslen;
 		nni_mtx_unlock(&d->mtx);
 	}
-	return (0);
+	return (NNG_OK);
 }
 
 static const nni_option tcp_dialer_options[] = {
-	{
-	    .o_name = NNG_OPT_LOCADDR,
-	    .o_get  = tcp_dialer_get_locaddr,
-	    .o_set  = tcp_dialer_set_locaddr,
-	},
 	{
 	    .o_name = NNG_OPT_TCP_NODELAY,
 	    .o_get  = tcp_dialer_get_nodelay,

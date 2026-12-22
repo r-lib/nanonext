@@ -1,5 +1,5 @@
 //
-// Copyright 2019 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 //
 // This software is supplied under the terms of the MIT License, a
 // copy of which should be located in the distribution where this
@@ -7,7 +7,7 @@
 // found online at https://opensource.org/licenses/MIT.
 //
 
-#include "core/nng_impl.h"
+#include "../../core/nng_impl.h"
 
 #ifdef NNG_PLATFORM_POSIX
 
@@ -29,19 +29,47 @@ nni_plat_printf(const char *fmt, ...)
 	(void) fmt;
 }
 
-void
-nni_plat_println(const char *message)
-{
-	(void) message;
-}
-
-const char *
+char *
 nni_plat_strerror(int errnum)
 {
-	if (errnum > NNG_ESYSERR) {
-		errnum -= NNG_ESYSERR;
+	char   buf[256];
+	char  *tmp = buf;
+	char  *msg = NULL;
+	size_t len = sizeof(buf);
+
+	for (;;) {
+#ifdef NNG_HAVE_GNU_STRERROR_R
+		char *text = strerror_r(errnum, tmp, len);
+		if ((text != tmp) || (strlen(text) < len - 1)) {
+			(void) nni_asprintf(&msg, "%s (%d)", text, errnum);
+			break;
+		}
+#else
+		int rv = strerror_r(errnum, tmp, len);
+		if (rv == 0) {
+			(void) nni_asprintf(&msg, "%s (%d)", tmp, errnum);
+			break;
+		}
+		if (rv != ERANGE) {
+			(void) nni_asprintf(&msg, "System error #%d", errnum);
+			break;
+		}
+#endif
+		if (tmp != buf) {
+			nni_free(tmp, len);
+		}
+		if (len > SIZE_MAX / 2) {
+			return (NULL);
+		}
+		len *= 2;
+		if ((tmp = nni_alloc(len)) == NULL) {
+			return (NULL);
+		}
 	}
-	return (strerror(errnum));
+	if (tmp != buf) {
+		nni_free(tmp, len);
+	}
+	return (msg);
 }
 
 static struct {
@@ -61,6 +89,12 @@ static struct {
 	{ ECONNABORTED,	   NNG_ECONNABORTED },
 	{ ECONNREFUSED,	   NNG_ECONNREFUSED },
 	{ ECONNRESET,	   NNG_ECONNRESET   },
+#ifdef ENOTCONN
+	{ ENOTCONN,	   NNG_ECLOSED      },
+#endif
+#ifdef EISCONN
+	{ EISCONN,	   NNG_EBUSY        },
+#endif
 	{ EHOSTUNREACH,	   NNG_EUNREACHABLE },
 	{ ENETUNREACH,	   NNG_EUNREACHABLE },
 	{ ENAMETOOLONG,	   NNG_EINVAL	    },
@@ -84,6 +118,9 @@ static struct {
 	{ ENFILE,	   NNG_ENOFILES	    },
 	{ EMFILE,	   NNG_ENOFILES	    },
 	{ EEXIST,	   NNG_EEXIST	    },
+#ifdef ENOTSOCK
+	{ ENOTSOCK,	   NNG_EINVAL	    },
+#endif
 	{		0,		  0 },
 };
 

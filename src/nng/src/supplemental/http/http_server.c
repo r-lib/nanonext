@@ -1,5 +1,5 @@
 //
-// Copyright 2023 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2026 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 // Copyright 2018 QXSoftware <lh563566994@126.com>
 // Copyright 2019 Devolutions <info@devolutions.net>
@@ -17,52 +17,58 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/nng_impl.h"
-#include "nng/supplemental/tls/tls.h"
+#include "../../core/nng_impl.h"
 
 #include "http_api.h"
+#include "http_msg.h"
+#include "nng/http.h"
+#include "nng/nng.h"
+
+#ifndef NNG_HTTP_MAX_URI
+#define NNG_HTTP_MAX_URI 1024
+#endif
 
 struct nng_http_handler {
-	nni_list_node   node;
-	char *          uri;
-	char *          method;
-	char *          host;
-	nng_sockaddr    host_addr;
-	bool            host_ip;
-	bool            tree;
-	bool            tree_exclusive;
-	nni_atomic_u64  ref;
-	nni_atomic_bool busy;
-	size_t          maxbody;
-	bool            getbody;
-	void *          data;
-	nni_cb          dtor;
-	void (*cb)(nni_aio *);
+	nni_list_node         node;
+	char                  uri[NNG_HTTP_MAX_URI];
+	char                  method[32];
+	char                  host[256];
+	nng_sockaddr          host_addr;
+	bool                  host_ip;
+	bool                  tree;
+	nni_atomic_int        ref;
+	nni_atomic_bool       busy;
+	size_t                maxbody;
+	bool                  getbody;
+	void                 *data;
+	nni_cb                dtor;
+	nng_http_handler_func cb;
+	void                 *arg;
 };
 
 typedef struct http_sconn {
 	nni_list_node     node;
-	nni_http_conn *   conn;
-	nni_http_server * server;
-	nni_http_req *    req;
-	nni_http_res *    res;
+	nni_http_conn    *conn;
+	nni_http_server  *server;
 	nni_http_handler *handler;
 	nni_http_handler *release;
 	bool              close;
-	bool              closed;
 	bool              finished;
-	nni_aio *         cbaio;
-	nni_aio *         rxaio;
-	nni_aio *         txaio;
-	nni_aio *         txdataio;
+	size_t            unconsumed_body;
+	size_t            unconsumed_request;
+	nni_aio           cbaio;
+	nni_aio           rxaio;
+	nni_aio           txaio;
+	nni_aio           txdataio;
 	nni_reap_node     reap;
+	nni_atomic_flag   closed;
+	nni_http_header   close_header;
 } http_sconn;
 
 typedef struct http_error {
-	nni_list_node node;
-	uint16_t      code;
-	void *        body;
-	size_t        len;
+	nni_list_node   node;
+	nng_http_status code;
+	char           *body;
 } http_error;
 
 struct nng_http_server {
@@ -75,10 +81,12 @@ struct nng_http_server {
 	nni_mtx              mtx;
 	bool                 closed;
 	bool                 fini;
-	nni_aio *            accaio;
+	nni_aio              accaio;
 	nng_stream_listener *listener;
-	int                  port;
-	char *               hostname;
+	uint32_t             port;
+	bool                 is_unix;
+	char                *hostname;
+	char                *path;
 	nni_list             errors;
 	nni_mtx              errors_mtx;
 	nni_reap_node        reap;
@@ -104,51 +112,44 @@ static nni_reap_list http_server_reap_list = {
 	.rl_func   = http_server_fini_cb,
 };
 
-int
+nng_err
 nni_http_handler_init(
-    nni_http_handler **hp, const char *uri, void (*cb)(nni_aio *))
+    nni_http_handler **hp, const char *uri, nng_http_handler_func cb)
 {
 	nni_http_handler *h;
 
 	if ((h = NNI_ALLOC_STRUCT(h)) == NULL) {
 		return (NNG_ENOMEM);
 	}
-	nni_atomic_init64(&h->ref);
-	nni_atomic_inc64(&h->ref);
+	nni_atomic_init(&h->ref);
+	nni_atomic_inc(&h->ref);
 
 	if ((uri == NULL) || (strlen(uri) == 0) || (strcmp(uri, "/") == 0)) {
 		uri = "";
 	}
-	if (((h->uri = nni_strdup(uri)) == NULL) ||
-	    ((h->method = nni_strdup("GET")) == NULL)) {
-		nni_http_handler_fini(h);
-		return (NNG_ENOMEM);
-	}
+	(void) snprintf(h->uri, sizeof(h->uri), "%s", uri);
 	NNI_LIST_NODE_INIT(&h->node);
-	h->cb             = cb;
-	h->data           = NULL;
-	h->dtor           = NULL;
-	h->host           = NULL;
-	h->tree           = false;
-	h->tree_exclusive = false;
+	h->cb      = cb;
+	h->data    = NULL;
+	h->dtor    = NULL;
+	h->tree    = false;
 	h->maxbody = 1024 * 1024;
 	h->getbody = true;
-	*hp        = h;
-	return (0);
+	(void) strcpy(h->method, "GET");
+	(void) strcpy(h->host, "");
+	*hp = h;
+	return (NNG_OK);
 }
 
 void
 nni_http_handler_fini(nni_http_handler *h)
 {
-	if (nni_atomic_dec64_nv(&h->ref) != 0) {
+	if (nni_atomic_dec_nv(&h->ref) != 0) {
 		return;
 	}
 	if (h->dtor != NULL) {
 		h->dtor(h->data);
 	}
-	nni_strfree(h->host);
-	nni_strfree(h->uri);
-	nni_strfree(h->method);
 	NNI_FREE_STRUCT(h);
 }
 
@@ -159,21 +160,12 @@ nni_http_handler_collect_body(nni_http_handler *h, bool want, size_t maxbody)
 	h->maxbody = maxbody;
 }
 
-int
+void
 nni_http_handler_set_data(nni_http_handler *h, void *data, nni_cb dtor)
 {
-	if (nni_atomic_get_bool(&h->busy)) {
-		return (NNG_EBUSY);
-	}
+	NNI_ASSERT(!nni_atomic_get_bool(&h->busy));
 	h->data = data;
 	h->dtor = dtor;
-	return (0);
-}
-
-void *
-nni_http_handler_get_data(nni_http_handler *h)
-{
-	return (h->data);
 }
 
 const char *
@@ -185,41 +177,22 @@ nni_http_handler_get_uri(nni_http_handler *h)
 	return (h->uri);
 }
 
-int
+void
 nni_http_handler_set_tree(nni_http_handler *h)
 {
-	if (nni_atomic_get_bool(&h->busy) != 0) {
-		return (NNG_EBUSY);
-	}
-	h->tree           = true;
-	h->tree_exclusive = false;
-	return (0);
+	NNI_ASSERT(!nni_atomic_get_bool(&h->busy));
+	h->tree = true;
 }
 
-int
-nni_http_handler_set_tree_exclusive(nni_http_handler *h)
-{
-	if (nni_atomic_get_bool(&h->busy) != 0) {
-		return (NNG_EBUSY);
-	}
-	h->tree           = true;
-	h->tree_exclusive = true;
-	return (0);
-}
-
-int
+void
 nni_http_handler_set_host(nni_http_handler *h, const char *host)
 {
-	char *dup;
+	NNI_ASSERT(!nni_atomic_get_bool(&h->busy));
 
-	if (nni_atomic_get_bool(&h->busy) != 0) {
-		return (NNG_EBUSY);
-	}
 	if ((host == NULL) || (strcmp(host, "*") == 0) ||
 	    strcmp(host, "") == 0) {
-		nni_strfree(h->host);
-		h->host = NULL;
-		return (0);
+		(void) strcpy(h->host, "");
+		return;
 	}
 	if (nni_parse_ip(host, &h->host_addr) == 0) {
 		uint8_t wild[16] = { 0 };
@@ -227,49 +200,31 @@ nni_http_handler_set_host(nni_http_handler *h, const char *host)
 		switch (h->host_addr.s_family) {
 		case NNG_AF_INET:
 			if (h->host_addr.s_in.sa_addr == 0) {
-				nni_strfree(h->host);
-				h->host = NULL;
-				return (0);
+				(void) strcpy(h->host, "");
+				return;
 			}
 			break;
 		case NNG_AF_INET6:
 			if (memcmp(h->host_addr.s_in6.sa_addr, wild, 16) ==
 			    0) {
-				nni_strfree(h->host);
-				h->host = NULL;
-				return (0);
+				(void) strcpy(h->host, "");
+				return;
 			}
 			break;
 		}
 		h->host_ip = true;
 	}
-	if ((dup = nni_strdup(host)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_strfree(h->host);
-	h->host = dup;
-	return (0);
+	(void) snprintf(h->host, sizeof(h->host), "%s", host);
 }
 
-int
+void
 nni_http_handler_set_method(nni_http_handler *h, const char *method)
 {
-	char *dup;
-
-	if (nni_atomic_get_bool(&h->busy) != 0) {
-		return (NNG_EBUSY);
-	}
+	NNI_ASSERT(!nni_atomic_get_bool(&h->busy));
 	if (method == NULL) {
-		nni_strfree(h->method);
-		h->method = NULL;
-		return (0);
+		method = "";
 	}
-	if ((dup = nni_strdup(method)) == NULL) {
-		return (NNG_ENOMEM);
-	}
-	nni_strfree(h->method);
-	h->method = dup;
-	return (0);
+	(void) snprintf(h->method, sizeof(h->method), "%s", method);
 }
 
 static nni_list http_servers =
@@ -279,24 +234,22 @@ static nni_mtx http_servers_lk = NNI_MTX_INITIALIZER;
 static void
 http_sc_reap(void *arg)
 {
-	http_sconn *     sc = arg;
+	http_sconn      *sc = arg;
 	nni_http_server *s  = sc->server;
 	NNI_ASSERT(!sc->finished);
 	sc->finished = true;
-	nni_aio_stop(sc->rxaio);
-	nni_aio_stop(sc->txaio);
-	nni_aio_stop(sc->txdataio);
-	nni_aio_stop(sc->cbaio);
+	nni_aio_stop(&sc->rxaio);
+	nni_aio_stop(&sc->txaio);
+	nni_aio_stop(&sc->txdataio);
+	nni_aio_stop(&sc->cbaio);
 
 	if (sc->conn != NULL) {
 		nni_http_conn_fini(sc->conn);
 	}
-	nni_http_req_free(sc->req);
-	nni_http_res_free(sc->res);
-	nni_aio_free(sc->rxaio);
-	nni_aio_free(sc->txaio);
-	nni_aio_free(sc->txdataio);
-	nni_aio_free(sc->cbaio);
+	nni_aio_fini(&sc->rxaio);
+	nni_aio_fini(&sc->txaio);
+	nni_aio_fini(&sc->txdataio);
+	nni_aio_fini(&sc->cbaio);
 
 	nni_mtx_lock(&s->mtx);
 	if (nni_list_node_active(&sc->node)) {
@@ -311,20 +264,19 @@ http_sc_reap(void *arg)
 }
 
 static void
-http_sc_close_locked(http_sconn *sc)
+http_sconn_close(http_sconn *sc)
 {
 	nni_http_conn *conn;
 
-	if (sc->closed) {
+	if (nni_atomic_flag_test_and_set(&sc->closed)) {
 		return;
 	}
 	NNI_ASSERT(!sc->finished);
 
-	sc->closed = true;
-	nni_aio_close(sc->rxaio);
-	nni_aio_close(sc->txaio);
-	nni_aio_close(sc->txdataio);
-	nni_aio_close(sc->cbaio);
+	nni_aio_close(&sc->rxaio);
+	nni_aio_close(&sc->txaio);
+	nni_aio_close(&sc->txdataio);
+	nni_aio_close(&sc->cbaio);
 
 	if ((conn = sc->conn) != NULL) {
 		nni_http_conn_close(conn);
@@ -333,29 +285,15 @@ http_sc_close_locked(http_sconn *sc)
 }
 
 static void
-http_sconn_close(http_sconn *sc)
-{
-	nni_http_server *s;
-	s = sc->server;
-
-	nni_mtx_lock(&s->mtx);
-	http_sc_close_locked(sc);
-	nni_mtx_unlock(&s->mtx);
-}
-
-static void
 http_sconn_txdatdone(void *arg)
 {
 	http_sconn *sc  = arg;
-	nni_aio *   aio = sc->txdataio;
+	nni_aio    *aio = &sc->txdataio;
 
-	if (nni_aio_result(aio) != 0) {
+	if (nni_aio_result(aio) != NNG_OK) {
 		http_sconn_close(sc);
 		return;
 	}
-
-	nni_http_res_free(sc->res);
-	sc->res = NULL;
 
 	if (sc->close) {
 		http_sconn_close(sc);
@@ -363,17 +301,16 @@ http_sconn_txdatdone(void *arg)
 	}
 
 	sc->handler = NULL;
-	nni_http_req_reset(sc->req);
-	nni_http_read_req(sc->conn, sc->req, sc->rxaio);
+	nni_http_read_req(sc->conn, &sc->rxaio);
 }
 
 static void
 http_sconn_txdone(void *arg)
 {
 	http_sconn *sc  = arg;
-	nni_aio *   aio = sc->txaio;
+	nni_aio    *aio = &sc->txaio;
 
-	if (nni_aio_result(aio) != 0) {
+	if (nni_aio_result(aio) != NNG_OK) {
 		http_sconn_close(sc);
 		return;
 	}
@@ -383,101 +320,33 @@ http_sconn_txdone(void *arg)
 		return;
 	}
 
-	nni_http_res_free(sc->res);
-	sc->res     = NULL;
 	sc->handler = NULL;
-	nni_http_req_reset(sc->req);
-	nni_http_read_req(sc->conn, sc->req, sc->rxaio);
-}
-
-static char
-http_hexval(char c)
-{
-	if ((c >= '0') && (c <= '9')) {
-		return (c - '0');
+	if (sc->unconsumed_body) {
+		nni_http_read_discard(
+		    sc->conn, sc->unconsumed_body, &sc->rxaio);
+	} else {
+		nni_http_read_req(sc->conn, &sc->rxaio);
 	}
-	if ((c >= 'a') && (c <= 'f')) {
-		return ((c - 'a') + 10);
-	}
-	if ((c >= 'A') && (c <= 'F')) {
-		return ((c - 'A') + 10);
-	}
-	return (0);
-}
-
-static char *
-http_uri_canonify(char *path)
-{
-	char *tmp;
-	char *dst;
-
-	if ((tmp = strchr(path, '?')) != NULL) {
-		*tmp = '\0';
-	}
-	if ((nni_strncasecmp(path, "http://", strlen("http://")) == 0) ||
-	    (nni_strncasecmp(path, "https://", strlen("https://")) == 0)) {
-		path = strchr(path, ':');
-		path += 3;
-
-		if ((path = strchr(path, '/')) == NULL) {
-			return ("/");
-		}
-	}
-
-	tmp = path;
-	dst = path;
-	while (*tmp != '\0') {
-		char c;
-		if ((c = *tmp) != '%') {
-			*dst++ = c;
-			tmp++;
-			continue;
-		}
-		if (isxdigit(tmp[1]) && isxdigit(tmp[2])) {
-			c = http_hexval(tmp[1]);
-			c *= 16;
-			c += http_hexval(tmp[2]);
-			*dst++ = c;
-			tmp += 3;
-		} else {
-			*dst++ = c;
-			tmp++;
-		}
-	}
-	*dst = '\0';
-
-	return ((strlen(path) != 0) ? path : "/");
 }
 
 static void
-http_sconn_error(http_sconn *sc, uint16_t err)
+http_sconn_error(http_sconn *sc, nng_http_status err)
 {
-	nni_http_res *res;
-
-	if (nni_http_res_alloc(&res) != 0) {
-		http_sconn_close(sc);
-		return;
-	}
-	nni_http_res_set_status(res, err);
-	if (nni_http_server_res_error(sc->server, res) != 0) {
-		nni_http_res_free(res);
+	nng_http_set_status(sc->conn, err, NULL);
+	if (nni_http_server_error(sc->server, sc->conn) != 0) {
 		http_sconn_close(sc);
 		return;
 	}
 
 	if (sc->close) {
-		if (nni_http_res_set_header(res, "Connection", "close") != 0) {
-			nni_http_res_free(res);
-			http_sconn_close(sc);
-			return;
-		}
+		nni_http_set_static_header(
+		    sc->conn, &sc->close_header, "Connection", "close");
 	}
-	sc->res = res;
-	nni_http_write_res(sc->conn, res, sc->txaio);
+	nni_http_write_res(sc->conn, &sc->txaio);
 }
 
-int
-nni_http_hijack(nni_http_conn *conn)
+void
+nni_http_detach(nni_http_conn *conn)
 {
 	http_sconn *sc;
 
@@ -488,10 +357,8 @@ nni_http_hijack(nni_http_conn *conn)
 
 		nni_mtx_lock(&s->mtx);
 		sc->conn = NULL;
-		sc->req  = NULL;
 		nni_mtx_unlock(&s->mtx);
 	}
-	return (0);
 }
 
 static bool
@@ -500,7 +367,7 @@ http_handler_host_match(nni_http_handler *h, const char *host)
 	nng_sockaddr sa;
 	size_t       len;
 
-	if (h->host == NULL) {
+	if ((len = strlen(h->host)) == '\0') {
 		return (true);
 	}
 	if (host == NULL) {
@@ -529,8 +396,6 @@ http_handler_host_match(nni_http_handler *h, const char *host)
 		}
 	}
 
-	len = strlen(h->host);
-
 	if ((nni_strncasecmp(host, h->host, len) != 0)) {
 		return (false);
 	}
@@ -543,27 +408,65 @@ http_handler_host_match(nni_http_handler *h, const char *host)
 	return (true);
 }
 
+static bool
+http_parse_content_length(const char *str, size_t *sizep)
+{
+	size_t size = 0;
+
+	while ((*str == ' ') || (*str == '\t')) {
+		str++;
+	}
+
+	if ((*str < '0') || (*str > '9')) {
+		return (false);
+	}
+
+	for (; (*str >= '0') && (*str <= '9'); str++) {
+		size_t digit = (size_t) (*str - '0');
+		if (size > ((SIZE_MAX - digit) / 10)) {
+			return (false);
+		}
+		size = (size * 10) + digit;
+	}
+
+	while ((*str == ' ') || (*str == '\t')) {
+		str++;
+	}
+
+	if (*str != '\0') {
+		return (false);
+	}
+
+	*sizep = size;
+	return (true);
+}
+
 static void
 http_sconn_rxdone(void *arg)
 {
-	http_sconn *      sc  = arg;
-	nni_http_server * s   = sc->server;
-	nni_aio *         aio = sc->rxaio;
-	int               rv;
+	http_sconn       *sc  = arg;
+	nni_http_server  *s   = sc->server;
+	nni_aio          *aio = &sc->rxaio;
+	nng_err           rv;
 	nni_http_handler *h    = NULL;
 	nni_http_handler *head = NULL;
-	const char *      val;
-	nni_http_req *    req = sc->req;
-	char *            uri;
-	size_t            urisz;
-	char *            path;
+	const char       *val;
+	nni_http_req     *req = nni_http_conn_req(sc->conn);
+	const char       *uri;
 	bool              badmeth  = false;
 	bool              needhost = false;
-	const char *      host;
-	const char *      cls;
+	const char       *host;
+	const char       *cls;
+	const char       *path_end;
 
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		http_sconn_close(sc);
+		return;
+	}
+
+	if (sc->unconsumed_body) {
+		sc->unconsumed_body = 0;
+		nni_http_read_req(sc->conn, aio);
 		return;
 	}
 
@@ -572,7 +475,11 @@ http_sconn_rxdone(void *arg)
 		goto finish;
 	}
 
-	if ((val = nni_http_req_get_version(req)) == NULL) {
+	if (nng_http_get_status(sc->conn) >= NNG_HTTP_STATUS_BAD_REQUEST) {
+		http_sconn_error(sc, nng_http_get_status(sc->conn));
+		return;
+	}
+	if ((val = nng_http_get_version(sc->conn)) == NULL) {
 		sc->close = true;
 		http_sconn_error(sc, NNG_HTTP_STATUS_BAD_REQUEST);
 		return;
@@ -588,25 +495,41 @@ http_sconn_rxdone(void *arg)
 		needhost = true;
 	}
 
-	if ((val = nni_http_req_get_header(req, "Connection")) != NULL) {
+	uri = nng_http_get_uri(sc->conn);
+	if (uri[0] != '/') {
+		sc->close = true;
+		http_sconn_error(sc, NNG_HTTP_STATUS_BAD_REQUEST);
+		return;
+	}
+	path_end = strchr(uri, '?');
+	if (path_end == NULL) {
+		path_end = uri + strlen(uri);
+	}
+
+	if ((val = nni_http_get_header(sc->conn, "Connection")) != NULL) {
 		if (nni_strcasestr(val, "close") != NULL) {
 			sc->close = true;
 		}
 	}
 
-	val   = nni_http_req_get_uri(req);
-	urisz = strlen(val) + 1;
-	if ((uri = nni_alloc(urisz)) == NULL) {
-		http_sconn_close(sc);
+	if (nni_http_get_header(sc->conn, "Transfer-Encoding") != NULL) {
+		sc->close = true;
+		http_sconn_error(sc, NNG_HTTP_STATUS_NOT_IMPLEMENTED);
 		return;
 	}
-	strncpy(uri, val, urisz);
-	path = http_uri_canonify(uri);
 
-	host = nni_http_req_get_header(req, "Host");
+	sc->unconsumed_body = 0;
+	if ((cls = nni_http_get_header(sc->conn, "Content-Length")) != NULL) {
+		if (!http_parse_content_length(cls, &sc->unconsumed_body)) {
+			sc->close = true;
+			http_sconn_error(sc, NNG_HTTP_STATUS_BAD_REQUEST);
+			return;
+		}
+	}
+
+	host = nni_http_get_header(sc->conn, "Host");
 	if ((host == NULL) && (needhost)) {
 		http_sconn_error(sc, NNG_HTTP_STATUS_BAD_REQUEST);
-		nni_free(uri, urisz);
 		return;
 	}
 
@@ -619,25 +542,20 @@ http_sconn_rxdone(void *arg)
 		}
 
 		len = strlen(h->uri);
-		if (strncmp(path, h->uri, len) != 0) {
+		if (((size_t) (path_end - uri) < len) ||
+		    (strncmp(uri, h->uri, len) != 0)) {
 			continue;
 		}
-		switch (path[len]) {
-		case '\0':
-			break;
-		case '/':
-			if ((path[len + 1] != '\0') && (!h->tree)) {
-				continue;
-			}
-			break;
-		default:
+		if (((uri + len) != path_end) &&
+		    ((uri[len] != '/') ||
+		        (((uri + len + 1) != path_end) && (!h->tree)))) {
 			continue;
 		}
 
-		if ((h->method == NULL) || (h->method[0] == '\0')) {
+		if (h->method[0] == '\0') {
 			break;
 		}
-		val = nni_http_req_get_method(req);
+		val = nni_http_get_method(sc->conn);
 		if (strcmp(val, h->method) == 0) {
 			break;
 		}
@@ -652,7 +570,6 @@ http_sconn_rxdone(void *arg)
 	if ((h == NULL) && (head != NULL)) {
 		h = head;
 	}
-	nni_free(uri, urisz);
 	if (h == NULL) {
 		nni_mtx_unlock(&s->mtx);
 		if (badmeth) {
@@ -664,150 +581,137 @@ http_sconn_rxdone(void *arg)
 		return;
 	}
 
-	if ((h->getbody) &&
-	    ((cls = nni_http_req_get_header(req, "Content-Length")) != NULL)) {
-		uint64_t len;
-		char *   end;
+	if ((h->getbody) && (sc->unconsumed_body > 0)) {
 
-		len = strtoull(cls, &end, 10);
-		if ((end == NULL) || (*end != '\0') || (len > h->maxbody)) {
+		if (sc->unconsumed_body > h->maxbody) {
 			nni_mtx_unlock(&s->mtx);
-			http_sconn_error(sc, NNG_HTTP_STATUS_BAD_REQUEST);
+			http_sconn_error(
+			    sc, NNG_HTTP_STATUS_CONTENT_TOO_LARGE);
 			return;
 		}
-		if (len > 0) {
-			nng_iov iov;
-			if ((nni_http_req_alloc_data(req, (size_t) len)) !=
-			    0) {
-				nni_mtx_unlock(&s->mtx);
-				http_sconn_error(
-				    sc, NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR);
-				return;
-			}
-			nng_http_req_get_data(req, &iov.iov_buf, &iov.iov_len);
-			sc->handler = h;
+		nng_iov iov;
+		if ((nni_http_req_alloc_data(req, sc->unconsumed_body)) != 0) {
 			nni_mtx_unlock(&s->mtx);
-			nni_aio_set_iov(sc->rxaio, 1, &iov);
-			nni_http_read_full(sc->conn, aio);
+			http_sconn_error(
+			    sc, NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR);
 			return;
 		}
+		iov.iov_buf         = req->data.data;
+		iov.iov_len         = req->data.size;
+		sc->unconsumed_body = 0;
+		sc->handler         = h;
+		nni_mtx_unlock(&s->mtx);
+		nni_aio_set_iov(&sc->rxaio, 1, &iov);
+		nni_http_read_full(sc->conn, aio);
+		return;
 	}
 
 finish:
 	sc->release = h;
 	sc->handler = NULL;
-	nni_aio_set_input(sc->cbaio, 0, sc->req);
-	nni_aio_set_input(sc->cbaio, 1, h);
-	nni_aio_set_input(sc->cbaio, 2, sc->conn);
 
-	nni_atomic_inc64(&h->ref);
+	nni_atomic_inc(&h->ref);
 
-	if (nni_aio_begin(sc->cbaio) != 0) {
-		nni_mtx_unlock(&s->mtx);
-		return;
-	}
+	nni_aio_reset(&sc->cbaio);
 
 	nni_mtx_unlock(&s->mtx);
-	h->cb(sc->cbaio);
+
+	nni_http_res_reset(nni_http_conn_res(sc->conn));
+	nni_http_set_version(sc->conn, NNG_HTTP_VERSION_1_1);
+	nni_http_set_status(sc->conn, 0, NULL);
+
+	h->cb(sc->conn, h->data, &sc->cbaio);
 }
 
 static void
 http_sconn_cbdone(void *arg)
 {
-	http_sconn *      sc  = arg;
-	nni_aio *         aio = sc->cbaio;
-	nni_http_res *    res;
+	http_sconn       *sc  = arg;
+	nni_aio          *aio = &sc->cbaio;
 	nni_http_handler *h;
-	nni_http_server * s = sc->server;
+	nni_http_server  *s = sc->server;
 
 	if ((h = sc->release) != NULL) {
 		sc->release = NULL;
 		nni_http_handler_fini(h);
 	}
 
-	if (nni_aio_result(aio) != 0) {
+	if (nni_aio_result(aio) != NNG_OK) {
 		http_sconn_close(sc);
 		return;
 	}
-
-	res = nni_aio_get_output(aio, 0);
 
 	if (sc->conn == NULL) {
 		http_sconn_close(sc);
 		return;
 	}
-	if (res != NULL) {
-		const char *val;
-		val = nni_http_res_get_header(res, "Connection");
+	if (!nni_http_res_sent(sc->conn)) {
+		const char     *val;
+		const char     *method;
+		nng_http_status status;
+		val    = nni_http_get_header(sc->conn, "Connection");
+		status = nni_http_get_status(sc->conn);
+		method = nni_http_get_method(sc->conn);
 		if ((val != NULL) && (strstr(val, "close") != NULL)) {
 			sc->close = true;
 		}
 		if (sc->close) {
-			nni_http_res_set_header(res, "Connection", "close");
+			nni_http_set_header(sc->conn, "Connection", "close");
 		}
-		sc->res = res;
-		if (strcmp(nni_http_req_get_method(sc->req), "HEAD") == 0) {
-			void * data;
-			size_t size;
-			nni_http_res_get_data(res, &data, &size);
-			nni_http_res_set_data(res, NULL, size);
-		} else if (nni_http_res_is_error(res)) {
-			(void) nni_http_server_res_error(s, res);
+		if ((strcmp(method, "HEAD") == 0) && status >= 200 &&
+		    status <= 299) {
+			nni_http_prune_body(sc->conn);
+		} else if (nni_http_is_error(sc->conn)) {
+			(void) nni_http_server_error(s, sc->conn);
 		}
-		nni_http_write_res(sc->conn, res, sc->txaio);
+		nni_http_write_res(sc->conn, &sc->txaio);
 	} else if (sc->close) {
 		http_sconn_close(sc);
 	} else {
 		sc->handler = NULL;
-		nni_http_req_reset(sc->req);
-		nni_http_read_req(sc->conn, sc->req, sc->rxaio);
+		nni_http_read_req(sc->conn, &sc->rxaio);
 	}
 }
 
-static int
+static nng_err
 http_sconn_init(http_sconn **scp, nng_stream *stream)
 {
 	http_sconn *sc;
-	int         rv;
+	nng_err     rv;
 
 	if ((sc = NNI_ALLOC_STRUCT(sc)) == NULL) {
 		nng_stream_free(stream);
 		return (NNG_ENOMEM);
 	}
 
-	if (((rv = nni_http_req_alloc(&sc->req, NULL)) != 0) ||
-	    ((rv = nni_aio_alloc(&sc->rxaio, http_sconn_rxdone, sc)) != 0) ||
-	    ((rv = nni_aio_alloc(&sc->txaio, http_sconn_txdone, sc)) != 0) ||
-	    ((rv = nni_aio_alloc(&sc->txdataio, http_sconn_txdatdone, sc)) !=
-	        0) ||
-	    ((rv = nni_aio_alloc(&sc->cbaio, http_sconn_cbdone, sc)) != 0)) {
+	nni_aio_init(&sc->rxaio, http_sconn_rxdone, sc);
+	nni_aio_init(&sc->txaio, http_sconn_txdone, sc);
+	nni_aio_init(&sc->txdataio, http_sconn_txdatdone, sc);
+	nni_aio_init(&sc->cbaio, http_sconn_cbdone, sc);
+
+	if ((rv = nni_http_init(&sc->conn, stream, false)) != 0) {
 		http_sconn_close(sc);
 		return (rv);
 	}
 
-	rv = nni_http_conn_init(&sc->conn, stream);
-	if (rv != 0) {
-		http_sconn_close(sc);
-		return (rv);
-	}
 	nni_http_conn_set_ctx(sc->conn, sc);
 	*scp = sc;
-	return (0);
+	return (NNG_OK);
 }
 
 static void
 http_server_acccb(void *arg)
 {
 	nni_http_server *s   = arg;
-	nni_aio *        aio = s->accaio;
-	nng_stream *     stream;
-	http_sconn *     sc;
-	int              rv;
+	nni_aio         *aio = &s->accaio;
+	nng_stream      *stream;
+	http_sconn      *sc;
+	nng_err          rv;
 
 	nni_mtx_lock(&s->mtx);
-	if ((rv = nni_aio_result(aio)) != 0) {
+	if ((rv = nni_aio_result(aio)) != NNG_OK) {
 		if (!s->closed) {
-			nng_stream_listener_accept(s->listener, s->accaio);
+			nng_stream_listener_accept(s->listener, aio);
 		}
 		nni_mtx_unlock(&s->mtx);
 		return;
@@ -819,7 +723,7 @@ http_server_acccb(void *arg)
 		return;
 	}
 	if (http_sconn_init(&sc, stream) != 0) {
-		nng_stream_listener_accept(s->listener, s->accaio);
+		nng_stream_listener_accept(s->listener, aio);
 		nni_mtx_unlock(&s->mtx);
 		return;
 	}
@@ -827,8 +731,8 @@ http_server_acccb(void *arg)
 	nni_list_append(&s->conns, sc);
 
 	sc->handler = NULL;
-	nni_http_read_req(sc->conn, sc->req, sc->rxaio);
-	nng_stream_listener_accept(s->listener, s->accaio);
+	nni_http_read_req(sc->conn, &sc->rxaio);
+	nng_stream_listener_accept(s->listener, aio);
 	nni_mtx_unlock(&s->mtx);
 }
 
@@ -836,9 +740,10 @@ static void
 http_server_fini(nni_http_server *s)
 {
 	nni_http_handler *h;
-	http_error *      epage;
+	http_error       *epage;
 
-	nni_aio_stop(s->accaio);
+	nni_aio_stop(&s->accaio);
+	nng_stream_listener_stop(s->listener);
 
 	nni_mtx_lock(&s->mtx);
 	NNI_ASSERT(nni_list_empty(&s->conns));
@@ -851,31 +756,31 @@ http_server_fini(nni_http_server *s)
 	nni_mtx_lock(&s->errors_mtx);
 	while ((epage = nni_list_first(&s->errors)) != NULL) {
 		nni_list_remove(&s->errors, epage);
-		nni_free(epage->body, epage->len);
+		nni_strfree(epage->body);
 		NNI_FREE_STRUCT(epage);
 	}
 	nni_mtx_unlock(&s->errors_mtx);
 	nni_mtx_fini(&s->errors_mtx);
 
-	nni_aio_free(s->accaio);
+	nni_aio_fini(&s->accaio);
 	nni_mtx_fini(&s->mtx);
 	nni_strfree(s->hostname);
+	nni_strfree(s->path);
 	NNI_FREE_STRUCT(s);
 }
 
-static int
-http_server_init(nni_http_server **serverp, const nni_url *url)
+static nng_err
+http_server_init(nni_http_server **serverp, const nng_url *url)
 {
 	nni_http_server *s;
-	int              rv;
+	nng_err          rv;
 	nng_url          my_url;
-	const char *     scheme;
+	char             unix_path[NNG_MAXADDRLEN];
 
-	if ((scheme = nni_http_stream_scheme(url->u_scheme)) == NULL) {
-		return (NNG_EADDRINVAL);
+	if ((rv = nni_http_stream_url(
+	         &my_url, url, unix_path, sizeof(unix_path))) != NNG_OK) {
+		return (rv);
 	}
-	memcpy(&my_url, url, sizeof(my_url));
-	my_url.u_scheme = (char *) scheme;
 
 	if ((s = NNI_ALLOC_STRUCT(s)) == NULL) {
 		return (NNG_ENOMEM);
@@ -888,14 +793,14 @@ http_server_init(nni_http_server **serverp, const nni_url *url)
 	nni_mtx_init(&s->errors_mtx);
 	NNI_LIST_INIT(&s->errors, http_error, node);
 
-	if ((rv = nni_aio_alloc(&s->accaio, http_server_acccb, s)) != 0) {
-		http_server_fini(s);
-		return (rv);
-	}
+	nni_aio_init(&s->accaio, http_server_acccb, s);
 
-	s->port = atoi(url->u_port);
+	s->is_unix = (strcmp(url->u_scheme, "http+unix") == 0);
+	s->port    = url->u_port;
 
-	if ((s->hostname = nni_strdup(url->u_hostname)) == NULL) {
+	if (s->is_unix
+	        ? ((s->path = nni_strdup(my_url.u_path)) == NULL)
+	        : ((s->hostname = nni_strdup(url->u_hostname)) == NULL)) {
 		http_server_fini(s);
 		return (NNG_ENOMEM);
 	}
@@ -907,24 +812,39 @@ http_server_init(nni_http_server **serverp, const nni_url *url)
 
 	s->refcnt = 1;
 	*serverp  = s;
-	return (0);
+	return (NNG_OK);
 }
 
-int
-nni_http_server_init(nni_http_server **serverp, const nni_url *url)
+nng_err
+nni_http_server_init(nni_http_server **serverp, const nng_url *url)
 {
-	int              rv;
+	nng_err          rv;
 	nni_http_server *s;
+	nng_url          stream_url;
+	char             unix_path[NNG_MAXADDRLEN];
+	bool             is_unix;
+
+	if ((rv = nni_http_stream_url(
+	         &stream_url, url, unix_path, sizeof(unix_path))) != NNG_OK) {
+		return (rv);
+	}
+	is_unix = (strcmp(url->u_scheme, "http+unix") == 0);
 
 	nni_mtx_lock(&http_servers_lk);
 	NNI_LIST_FOREACH (&http_servers, s) {
-		if ((!s->closed) && (atoi(url->u_port) == s->port) &&
-		    (strcmp(url->u_hostname, s->hostname) == 0)) {
+		nni_mtx_lock(&s->mtx);
+		if ((!s->closed) && (s->is_unix == is_unix) &&
+		    (s->is_unix ? (strcmp(stream_url.u_path, s->path) == 0)
+		                : ((url->u_port == s->port) &&
+		                      (strcmp(url->u_hostname, s->hostname) ==
+		                          0)))) {
 			*serverp = s;
 			s->refcnt++;
+			nni_mtx_unlock(&s->mtx);
 			nni_mtx_unlock(&http_servers_lk);
-			return (0);
+			return (NNG_OK);
 		}
+		nni_mtx_unlock(&s->mtx);
 	}
 
 	if ((rv = http_server_init(&s, url)) == 0) {
@@ -936,31 +856,33 @@ nni_http_server_init(nni_http_server **serverp, const nni_url *url)
 	return (rv);
 }
 
-static int
+static nng_err
 http_server_start(nni_http_server *s)
 {
-	int rv;
+	nng_err rv;
 	if ((rv = nng_stream_listener_listen(s->listener)) != 0) {
 		return (rv);
 	}
-	if (s->port == 0) {
+	if ((!s->is_unix) && (s->port == 0)) {
+		int port;
 		nng_stream_listener_get_int(
-		    s->listener, NNG_OPT_TCP_BOUND_PORT, &s->port);
+		    s->listener, NNG_OPT_BOUND_PORT, &port);
+		s->port = (uint32_t) port;
 	}
-	nng_stream_listener_accept(s->listener, s->accaio);
-	return (0);
+	nng_stream_listener_accept(s->listener, &s->accaio);
+	return (NNG_OK);
 }
 
-int
+nng_err
 nni_http_server_start(nni_http_server *s)
 {
-	int rv = 0;
+	int rv = NNG_OK;
 
 	nni_mtx_lock(&s->mtx);
 	if (s->starts == 0) {
 		rv = http_server_start(s);
 	}
-	if (rv == 0) {
+	if (rv == NNG_OK) {
 		s->starts++;
 	}
 	nni_mtx_unlock(&s->mtx);
@@ -975,7 +897,7 @@ http_server_close(nni_http_server *s)
 	}
 	s->closed = true;
 
-	nni_aio_close(s->accaio);
+	nni_aio_close(&s->accaio);
 
 	if (s->listener) {
 		nng_stream_listener_close(s->listener);
@@ -990,7 +912,7 @@ http_server_stop(nni_http_server *s)
 	http_server_close(s);
 
 	NNI_LIST_FOREACH (&s->conns, sc) {
-		http_sc_close_locked(sc);
+		http_sconn_close(sc);
 	}
 }
 
@@ -1005,6 +927,8 @@ nni_http_server_stop(nni_http_server *s)
 		http_server_stop(s);
 	}
 	nni_mtx_unlock(&s->mtx);
+	nni_aio_stop(&s->accaio);
+	nng_stream_listener_stop(s->listener);
 }
 
 void
@@ -1020,8 +944,8 @@ nni_http_server_close(nni_http_server *s)
 	nni_mtx_unlock(&s->mtx);
 }
 
-static int
-http_server_set_err(nni_http_server *s, uint16_t code, void *body, size_t len)
+static nng_err
+http_server_set_err(nni_http_server *s, nng_http_status code, char *body)
 {
 	http_error *epage;
 
@@ -1033,173 +957,83 @@ http_server_set_err(nni_http_server *s, uint16_t code, void *body, size_t len)
 	}
 	if (epage == NULL) {
 		if ((epage = NNI_ALLOC_STRUCT(epage)) == NULL) {
-			nni_mtx_unlock(&s->mtx);
+			nni_mtx_unlock(&s->errors_mtx);
 			return (NNG_ENOMEM);
 		}
 		epage->code = code;
 		nni_list_append(&s->errors, epage);
 	}
-	if (epage->len != 0) {
-		nni_free(epage->body, epage->len);
-	}
+	nni_strfree(epage->body);
 	epage->body = body;
-	epage->len  = len;
 	nni_mtx_unlock(&s->errors_mtx);
-	return (0);
+	return (NNG_OK);
 }
 
-int
+nng_err
 nni_http_server_set_error_page(
-    nni_http_server *s, uint16_t code, const char *html)
+    nni_http_server *s, nng_http_status code, const char *html)
 {
-	char * body;
-	int    rv;
-	size_t len;
+	char   *body;
+	nng_err rv;
 
-	len = strlen(html);
-	if ((body = nni_alloc(len)) == NULL) {
+	if ((body = nni_strdup(html)) == NULL) {
 		return (NNG_ENOMEM);
 	}
-	memcpy(body, html, len);
-	if ((rv = http_server_set_err(s, code, body, len)) != 0) {
-		nni_free(body, len);
+	if ((rv = http_server_set_err(s, code, body)) != 0) {
+		nni_strfree(body);
 	}
 	return (rv);
 }
 
-int
-nni_http_server_set_error_file(
-    nni_http_server *s, uint16_t code, const char *path)
+nng_err
+nni_http_server_error(nni_http_server *s, nng_http *conn)
 {
-	void * body;
-	size_t len;
-	int    rv;
-	if ((rv = nni_file_get(path, &body, &len)) != 0) {
-		return (rv);
-	}
-	if ((rv = http_server_set_err(s, code, body, len)) != 0) {
-		nni_free(body, len);
-	}
-	return (rv);
-}
-
-int
-nni_http_server_res_error(nni_http_server *s, nni_http_res *res)
-{
-	http_error *epage;
-	char *      body = NULL;
-	char *      html = NULL;
-	size_t      len  = 0;
-	uint16_t    code = nni_http_res_get_status(res);
-	int         rv;
+	http_error     *epage;
+	char           *body = NULL;
+	nng_http_status code = nni_http_get_status(conn);
+	nng_err         rv;
 
 	nni_mtx_lock(&s->errors_mtx);
 	NNI_LIST_FOREACH (&s->errors, epage) {
 		if (epage->code == code) {
 			body = epage->body;
-			len  = epage->len;
 			break;
 		}
 	}
+	rv = nni_http_set_error(conn, code, NULL, body);
 	nni_mtx_unlock(&s->errors_mtx);
-
-	if (body == NULL) {
-		if ((rv = nni_http_alloc_html_error(&html, code, NULL)) != 0) {
-			return (rv);
-		}
-		body = html;
-		len  = strlen(body);
-	}
-
-	if (((rv = nni_http_res_copy_data(res, body, len)) == 0) &&
-	    ((rv = nni_http_res_set_header(
-	          res, "Content-Type", "text/html; charset=UTF-8")) == 0)) {
-		nni_http_res_set_status(res, code);
-	}
-	nni_strfree(html);
-
 	return (rv);
 }
 
-int
+nng_err
 nni_http_server_add_handler(nni_http_server *s, nni_http_handler *h)
 {
 	nni_http_handler *h2;
-	size_t            len;
 
-	if ((((len = strlen(h->uri)) > 0) && (h->uri[0] != '/')) ||
-	    (h->cb == NULL)) {
+	if (((h->uri[0] != 0) && (h->uri[0] != '/')) || (h->cb == NULL)) {
 		return (NNG_EINVAL);
-	}
-	while ((len > 0) && (h->uri[len - 1] == '/')) {
-		len--;
 	}
 
 	nni_mtx_lock(&s->mtx);
 	NNI_LIST_FOREACH (&s->handlers, h2) {
-		size_t len2;
 
-		if ((h2->host != NULL) && (h->host != NULL) &&
-		    (nni_strcasecmp(h2->host, h->host) != 0)) {
+		if (nni_strcasecmp(h2->host, h->host) != 0) {
 			continue;
 		}
-		if (((h2->host == NULL) && (h->host != NULL)) ||
-		    ((h->host == NULL) && (h2->host != NULL))) {
-			continue;
-		}
-		if (((h->method == NULL) && (h2->method != NULL)) ||
-		    ((h2->method == NULL) && (h->method != NULL))) {
-			continue;
-		}
-		if ((h->method != NULL) &&
-		    (strcmp(h2->method, h->method) != 0)) {
+		if (strcmp(h2->method, h->method) != 0) {
 			continue;
 		}
 
-		len2 = strlen(h2->uri);
-
-		while ((len2 > 0) && (h2->uri[len2 - 1] == '/')) {
-			len2--;
+		if (strcmp(h->uri, h2->uri) != 0) {
+			continue;
 		}
 
-		if ((h2->tree && h2->tree_exclusive) ||
-		    (h->tree && h->tree_exclusive)) {
-			if (strncmp(h->uri, h2->uri,
-			        len > len2 ? len2 : len) != 0) {
-				continue;
-			}
-
-			if (len2 > len) {
-				if ((h2->uri[len] == '/') && (h->tree)) {
-					nni_mtx_unlock(&s->mtx);
-					return (NNG_EADDRINUSE);
-				}
-			} else if (len > len2) {
-				if ((h->uri[len2] == '/') && (h2->tree)) {
-					nni_mtx_unlock(&s->mtx);
-					return (NNG_EADDRINUSE);
-				}
-			} else {
-				nni_mtx_unlock(&s->mtx);
-				return (NNG_EADDRINUSE);
-			}
-		} else {
-			if (len != len2) {
-				continue;
-			}
-
-			if (strcmp(h->uri, h2->uri) != 0) {
-				continue;
-			}
-
-			nni_mtx_unlock(&s->mtx);
-			return (NNG_EADDRINUSE);
-		}
+		nni_mtx_unlock(&s->mtx);
+		return (NNG_EADDRINUSE);
 	}
 
 	NNI_LIST_FOREACH (&s->handlers, h2) {
-		size_t len2 = strlen(h2->uri);
-		if (len > len2) {
+		if (strcmp(h->uri, h2->uri) > 0) {
 			nni_list_insert_before(&s->handlers, h, h2);
 			break;
 		}
@@ -1211,19 +1045,19 @@ nni_http_server_add_handler(nni_http_server *s, nni_http_handler *h)
 	nni_atomic_set_bool(&h->busy, true);
 
 	nni_mtx_unlock(&s->mtx);
-	return (0);
+	return (NNG_OK);
 }
 
-int
+nng_err
 nni_http_server_del_handler(nni_http_server *s, nni_http_handler *h)
 {
-	int               rv = NNG_ENOENT;
+	nng_err           rv = NNG_ENOENT;
 	nni_http_handler *srch;
 	nni_mtx_lock(&s->mtx);
 	NNI_LIST_FOREACH (&s->handlers, srch) {
 		if (srch == h) {
 			nni_list_remove(&s->handlers, h);
-			rv = 0;
+			rv = NNG_OK;
 			break;
 		}
 	}
@@ -1294,27 +1128,26 @@ http_lookup_type(const char *path)
 }
 
 typedef struct http_file {
+	char *base;
 	char *path;
 	char *ctype;
 } http_file;
 
 static void
-http_handle_file(nni_aio *aio)
+http_handle_file(nng_http *conn, void *arg, nni_aio *aio)
 {
-	nni_http_handler *h   = nni_aio_get_input(aio, 1);
-	nni_http_res *    res = NULL;
-	void *            data;
-	size_t            size;
-	int               rv;
-	http_file *       hf = nni_http_handler_get_data(h);
-	const char *      ctype;
+	void       *data;
+	size_t      size;
+	int         rv;
+	http_file  *hf = arg;
+	const char *ctype;
 
 	if ((ctype = hf->ctype) == NULL) {
 		ctype = "application/octet-stream";
 	}
 
 	if ((rv = nni_file_get(hf->path, &data, &size)) != 0) {
-		uint16_t status;
+		nng_http_status status;
 		switch (rv) {
 		case NNG_ENOMEM:
 			status = NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR;
@@ -1329,28 +1162,24 @@ http_handle_file(nni_aio *aio)
 			status = NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR;
 			break;
 		}
-		if ((rv = nni_http_res_alloc_error(&res, status)) != 0) {
+		if ((rv = nni_http_set_error(conn, status, NULL, NULL)) != 0) {
 			nni_aio_finish_error(aio, rv);
 			return;
 		}
-		nni_aio_set_output(aio, 0, res);
-		nni_aio_finish(aio, 0, 0);
+		nni_aio_finish(aio, NNG_OK, 0);
 		return;
 	}
-	if (((rv = nni_http_res_alloc(&res)) != 0) ||
-	    ((rv = nni_http_res_set_status(res, NNG_HTTP_STATUS_OK)) != 0) ||
-	    ((rv = nni_http_res_set_header(res, "Content-Type", ctype)) !=
-	        0) ||
-	    ((rv = nni_http_res_copy_data(res, data, size)) != 0)) {
-		nni_http_res_free(res);
+	if (((rv = nni_http_set_header(conn, "Content-Type", ctype)) != 0) ||
+	    ((rv = nni_http_copy_body(conn, data, size)) != 0)) {
 		nni_free(data, size);
 		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
+	nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+
 	nni_free(data, size);
-	nni_aio_set_output(aio, 0, res);
-	nni_aio_finish(aio, 0, 0);
+	nni_aio_finish(aio, NNG_OK, 0);
 }
 
 static void
@@ -1360,17 +1189,18 @@ http_file_free(void *arg)
 	if ((hf = arg) != NULL) {
 		nni_strfree(hf->path);
 		nni_strfree(hf->ctype);
+		nni_strfree(hf->base);
 		NNI_FREE_STRUCT(hf);
 	}
 }
 
-int
+nng_err
 nni_http_handler_init_file_ctype(nni_http_handler **hpp, const char *uri,
     const char *path, const char *ctype)
 {
 	nni_http_handler *h;
-	http_file *       hf;
-	int               rv;
+	http_file        *hf;
+	nng_err           rv;
 
 	if ((hf = NNI_ALLOC_STRUCT(hf)) == NULL) {
 		return (NNG_ENOMEM);
@@ -1392,19 +1222,15 @@ nni_http_handler_init_file_ctype(nni_http_handler **hpp, const char *uri,
 		return (rv);
 	}
 
-	if ((rv = nni_http_handler_set_data(h, hf, http_file_free)) != 0) {
-		http_file_free(hf);
-		nni_http_handler_fini(h);
-		return (rv);
-	}
+	nni_http_handler_set_data(h, hf, http_file_free);
 
 	nni_http_handler_collect_body(h, true, 0);
 
 	*hpp = h;
-	return (0);
+	return (NNG_OK);
 }
 
-int
+nng_err
 nni_http_handler_init_file(
     nni_http_handler **hpp, const char *uri, const char *path)
 {
@@ -1412,29 +1238,37 @@ nni_http_handler_init_file(
 }
 
 static void
-http_handle_dir(nni_aio *aio)
+http_handle_dir(nng_http *conn, void *arg, nng_aio *aio)
 {
-	nni_http_req *    req = nni_aio_get_input(aio, 0);
-	nni_http_handler *h   = nni_aio_get_input(aio, 1);
-	nni_http_res *    res = NULL;
-	void *            data;
-	size_t            size;
-	int               rv;
-	http_file *       hf   = nni_http_handler_get_data(h);
-	const char *      path = hf->path;
-	const char *      base = nni_http_handler_get_uri(h);
-	const char *      uri  = nni_http_req_get_uri(req);
-	const char *      ctype;
-	char *            dst;
-	size_t            len;
-	size_t            pnsz;
-	char *            pn;
+	void       *data;
+	size_t      size;
+	nng_err     rv;
+	http_file  *hf   = arg;
+	const char *path = hf->path;
+	const char *base = hf->base;
+	const char *uri  = nni_http_get_uri(conn);
+	const char *ctype;
+	char       *dst;
+	size_t      len;
+	size_t      pnsz;
+	char       *pn;
 
 	len = strlen(base);
 	if (base[1] != '\0' &&
 	    ((strncmp(uri, base, len) != 0) ||
 	        ((uri[len] != 0) && (uri[len] != '/')))) {
 		nni_aio_finish_error(aio, NNG_EINVAL);
+		return;
+	}
+
+	if ((strchr(uri + len, '#') != NULL) ||
+	    (strchr(uri + len, '\\') != NULL)) {
+		if ((rv = nni_http_set_error(conn, NNG_HTTP_STATUS_BAD_REQUEST,
+		         NULL, NULL)) != 0) {
+			nni_aio_finish_error(aio, rv);
+			return;
+		}
+		nni_aio_finish(aio, NNG_OK, 0);
 		return;
 	}
 
@@ -1478,7 +1312,7 @@ http_handle_dir(nni_aio *aio)
 		}
 	}
 
-	if (rv == 0) {
+	if (rv == NNG_OK) {
 		rv = nni_file_get(pn, &data, &size);
 	} else {
 		data = NULL;
@@ -1490,8 +1324,8 @@ http_handle_dir(nni_aio *aio)
 	}
 
 	nni_free(pn, pnsz);
-	if (rv != 0) {
-		uint16_t status;
+	if (rv != NNG_OK) {
+		nng_http_status status;
 
 		switch (rv) {
 		case NNG_ENOMEM:
@@ -1507,44 +1341,41 @@ http_handle_dir(nni_aio *aio)
 			status = NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR;
 			break;
 		}
-		if ((rv = nni_http_res_alloc_error(&res, status)) != 0) {
+		if ((rv = nni_http_set_error(conn, status, NULL, NULL)) != 0) {
 			nni_aio_finish_error(aio, rv);
 			return;
 		}
-		nni_aio_set_output(aio, 0, res);
 		nni_aio_finish(aio, 0, 0);
 		return;
 	}
 
-	if (((rv = nni_http_res_alloc(&res)) != 0) ||
-	    ((rv = nni_http_res_set_status(res, NNG_HTTP_STATUS_OK)) != 0) ||
-	    ((rv = nni_http_res_set_header(res, "Content-Type", ctype)) !=
-	        0) ||
-	    ((rv = nni_http_res_copy_data(res, data, size)) != 0)) {
-		nni_http_res_free(res);
+	if (((rv = nng_http_set_header(conn, "Content-Type", ctype)) != 0) ||
+	    ((rv = nng_http_copy_body(conn, data, size)) != 0)) {
 		nni_free(data, size);
 		nni_aio_finish_error(aio, rv);
 		return;
 	}
 
+	nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+
 	nni_free(data, size);
-	nni_aio_set_output(aio, 0, res);
-	nni_aio_finish(aio, 0, 0);
+	nni_aio_finish(aio, NNG_OK, 0);
 }
 
-int
+nng_err
 nni_http_handler_init_directory(
     nni_http_handler **hpp, const char *uri, const char *path)
 {
-	http_file *       hf;
+	http_file        *hf;
 	nni_http_handler *h;
-	int               rv;
+	nng_err           rv;
 
 	if ((hf = NNI_ALLOC_STRUCT(hf)) == NULL) {
 		return (NNG_ENOMEM);
 	}
-	if ((hf->path = nni_strdup(path)) == NULL) {
-		NNI_FREE_STRUCT(hf);
+	if (((hf->path = nng_strdup(path)) == NULL) ||
+	    ((hf->base = nng_strdup(uri)) == NULL)) {
+		http_file_free(hf);
 		return (NNG_ENOMEM);
 	}
 
@@ -1552,48 +1383,35 @@ nni_http_handler_init_directory(
 		http_file_free(hf);
 		return (rv);
 	}
-	nni_http_handler_collect_body(h, true, 0);
-
-	if (((rv = nni_http_handler_set_tree_exclusive(h)) != 0) ||
-	    ((rv = nni_http_handler_set_data(h, hf, http_file_free)) != 0)) {
-		http_file_free(hf);
-		nni_http_handler_fini(h);
-		return (rv);
-	}
+	nng_http_handler_set_tree(h);
+	nng_http_handler_collect_body(h, true, 0);
+	nng_http_handler_set_data(h, hf, http_file_free);
 
 	*hpp = h;
-	return (0);
+	return (NNG_OK);
 }
 
 typedef struct http_redirect {
-	uint16_t code;
-	char *   where;
+	nng_http_status code;
+	char           *where;
+	char           *from;
 } http_redirect;
 
 static void
-http_handle_redirect(nni_aio *aio)
+http_handle_redirect(nng_http *conn, void *data, nng_aio *aio)
 {
-	nni_http_res *    r    = NULL;
-	char *            html = NULL;
-	char *            msg  = NULL;
-	char *            loc  = NULL;
-	http_redirect *   hr;
-	nni_http_handler *h;
-	int               rv;
-	nni_http_req *    req;
-	const char *      base;
-	const char *      uri;
+	char          *loc = NULL;
+	http_redirect *hr  = data;
+	int            rv;
+	const char    *base;
+	const char    *uri;
 
-	req  = nni_aio_get_input(aio, 0);
-	h    = nni_aio_get_input(aio, 1);
-	base = nni_http_handler_get_uri(h);
-	uri  = nni_http_req_get_uri(req);
-
-	hr = nni_http_handler_get_data(h);
+	base = hr->from;
+	uri  = nni_http_get_uri(conn);
 
 	if (strncmp(uri, base, strlen(base)) == 0) {
 		rv = nni_asprintf(&loc, "%s%s", hr->where, uri + strlen(base));
-		if (rv != 0) {
+		if (rv != NNG_OK) {
 			nni_aio_finish_error(aio, rv);
 			return;
 		}
@@ -1601,34 +1419,21 @@ http_handle_redirect(nni_aio *aio)
 		loc = hr->where;
 	}
 
-	rv = nni_asprintf(&msg,
-	    "You should be automatically redirected to <a href=\"%s\">%s</a>.",
-	    loc, loc);
-
-	if ((rv != 0) || ((rv = nni_http_res_alloc(&r)) != 0) ||
-	    ((rv = nni_http_alloc_html_error(&html, hr->code, msg)) != 0) ||
-	    ((rv = nni_http_res_set_status(r, hr->code)) != 0) ||
-	    ((rv = nni_http_res_set_header(r, "Connection", "close")) != 0) ||
-	    ((rv = nni_http_res_set_header(
-	          r, "Content-Type", "text/html; charset=UTF-8")) != 0) ||
-	    ((rv = nni_http_res_set_header(r, "Location", loc)) != 0) ||
-	    ((rv = nni_http_res_copy_data(r, html, strlen(html))) != 0)) {
+	if (((rv = nni_http_set_redirect(conn, hr->code, NULL, loc)) != 0) ||
+	    ((rv = nni_http_set_header(conn, "Connection", "close")) != 0)) {
 		if (loc != hr->where) {
 			nni_strfree(loc);
 		}
-		nni_strfree(msg);
-		nni_strfree(html);
-		nni_http_res_free(r);
 		nni_aio_finish_error(aio, rv);
 		return;
 	}
+
+	nng_http_set_status(conn, hr->code, NULL);
+
 	if (loc != hr->where) {
 		nni_strfree(loc);
 	}
-	nni_strfree(msg);
-	nni_strfree(html);
-	nni_aio_set_output(aio, 0, r);
-	nni_aio_finish(aio, 0, 0);
+	nni_aio_finish(aio, NNG_OK, 0);
 }
 
 static void
@@ -1638,27 +1443,29 @@ http_redirect_free(void *arg)
 
 	if ((hr = arg) != NULL) {
 		nni_strfree(hr->where);
+		nni_strfree(hr->from);
 		NNI_FREE_STRUCT(hr);
 	}
 }
 
-int
+nng_err
 nni_http_handler_init_redirect(nni_http_handler **hpp, const char *uri,
-    uint16_t status, const char *where)
+    nng_http_status status, const char *where)
 {
 	nni_http_handler *h;
-	int               rv;
-	http_redirect *   hr;
+	nng_err           rv;
+	http_redirect    *hr;
 
 	if ((hr = NNI_ALLOC_STRUCT(hr)) == NULL) {
 		return (NNG_ENOMEM);
 	}
-	if ((hr->where = nni_strdup(where)) == NULL) {
-		NNI_FREE_STRUCT(hr);
+	if (((hr->where = nni_strdup(where)) == NULL) ||
+	    ((hr->from = nni_strdup(uri)) == NULL)) {
+		http_redirect_free(hr);
 		return (NNG_ENOMEM);
 	}
 	if (status == 0) {
-		status = NNG_HTTP_STATUS_STATUS_MOVED_PERMANENTLY;
+		status = NNG_HTTP_STATUS_MOVED_PERMANENTLY;
 	}
 	hr->code = status;
 
@@ -1667,52 +1474,37 @@ nni_http_handler_init_redirect(nni_http_handler **hpp, const char *uri,
 		return (rv);
 	}
 
-	if (((rv = nni_http_handler_set_method(h, NULL)) != 0) ||
-	    ((rv = nni_http_handler_set_data(h, hr, http_redirect_free)) !=
-	        0)) {
-		http_redirect_free(hr);
-		nni_http_handler_fini(h);
-		return (rv);
-	}
+	nni_http_handler_set_method(h, NULL);
+
+	nni_http_handler_set_data(h, hr, http_redirect_free);
 
 	nni_http_handler_collect_body(h, false, 0);
 
 	*hpp = h;
-	return (0);
+	return (NNG_OK);
 }
 
 typedef struct http_static {
-	void * data;
+	void  *data;
 	size_t size;
-	char * ctype;
+	char  *ctype;
 } http_static;
 
 static void
-http_handle_static(nni_aio *aio)
+http_handle_static(nng_http *conn, void *data, nni_aio *aio)
 {
-	http_static *     hs;
-	const char *      ctype;
-	nni_http_handler *h;
-	nni_http_res *    r = NULL;
-	int               rv;
-
-	h  = nni_aio_get_input(aio, 1);
-	hs = nni_http_handler_get_data(h);
+	http_static *hs = data;
+	const char  *ctype;
 
 	if ((ctype = hs->ctype) == NULL) {
 		ctype = "application/octet-stream";
 	}
 
-	if (((rv = nni_http_res_alloc(&r)) != 0) ||
-	    ((rv = nni_http_res_set_header(r, "Content-Type", ctype)) != 0) ||
-	    ((rv = nni_http_res_set_status(r, NNG_HTTP_STATUS_OK)) != 0) ||
-	    ((rv = nni_http_res_set_data(r, hs->data, hs->size)) != 0)) {
-		nni_http_res_free(r);
-		nni_aio_finish_error(aio, rv);
-		return;
-	}
+	(void) nni_http_set_header(conn, "Content-Type", ctype);
+	nni_http_set_body(conn, hs->data, hs->size);
 
-	nni_aio_set_output(aio, 0, r);
+	nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+
 	nni_aio_finish(aio, 0, 0);
 }
 
@@ -1728,16 +1520,19 @@ http_static_free(void *arg)
 	}
 }
 
-int
+nng_err
 nni_http_handler_init_static(nni_http_handler **hpp, const char *uri,
     const void *data, size_t size, const char *ctype)
 {
 	nni_http_handler *h;
-	int               rv;
-	http_static *     hs;
+	nng_err           rv;
+	http_static      *hs;
 
 	if ((hs = NNI_ALLOC_STRUCT(hs)) == NULL) {
 		return (NNG_ENOMEM);
+	}
+	if (ctype == NULL) {
+		ctype = "application/octet-stream";
 	}
 	if (((hs->ctype = nni_strdup(ctype)) == NULL) ||
 	    ((size > 0) && ((hs->data = nni_alloc(size)) == NULL))) {
@@ -1752,30 +1547,24 @@ nni_http_handler_init_static(nni_http_handler **hpp, const char *uri,
 		return (rv);
 	}
 
-	if ((rv = nni_http_handler_set_data(h, hs, http_static_free)) != 0) {
-		http_static_free(hs);
-		nni_http_handler_fini(h);
-		return (rv);
-	}
+	nni_http_handler_set_data(h, hs, http_static_free);
 
 	nni_http_handler_collect_body(h, true, 0);
 
 	*hpp = h;
-	return (0);
+	return (NNG_OK);
 }
 
-int
+nng_err
 nni_http_server_set_tls(nni_http_server *s, nng_tls_config *tls)
 {
-	return (
-	    nng_stream_listener_set_ptr(s->listener, NNG_OPT_TLS_CONFIG, tls));
+	return (nng_stream_listener_set_tls(s->listener, tls));
 }
 
-int
+nng_err
 nni_http_server_get_tls(nni_http_server *s, nng_tls_config **tlsp)
 {
-	return (nng_stream_listener_get_ptr(
-	    s->listener, NNG_OPT_TLS_CONFIG, (void **) tlsp));
+	return (nng_stream_listener_get_tls(s->listener, tlsp));
 }
 
 int
