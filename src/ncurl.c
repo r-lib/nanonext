@@ -157,7 +157,7 @@ static void session_complete(void *arg) {
 
 static void haio_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_handle *handle = (nano_handle *) xp->next;
   nng_aio_free(xp->aio);
@@ -174,7 +174,7 @@ static void haio_finalizer(SEXP xptr) {
 
 static void session_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_handle *handle = (nano_handle *) xp->next;
   if (xp->data != NULL)

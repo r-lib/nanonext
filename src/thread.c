@@ -30,7 +30,7 @@ void nano_thread_shutdown(void) {
 
 static void thread_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_thread *xp = (nng_thread *) NANO_PTR(xptr);
   nng_thread_destroy(xp);
 
@@ -41,7 +41,7 @@ static void thread_finalizer(SEXP xptr) {
 
 static void thread_aio_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_thread_aio *xp = (nano_thread_aio *) NANO_PTR(xptr);
   nano_cv *ncv = xp->cv;
   nng_mtx *mtx = ncv->mtx;
@@ -138,7 +138,7 @@ static void single_wait_thread_create(SEXP x) {
 
 static void thread_duo_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_thread_duo *xp = (nano_thread_duo *) NANO_PTR(xptr);
   nano_cv *ncv = xp->cv;
   if (ncv != NULL) {

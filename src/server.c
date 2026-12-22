@@ -331,7 +331,7 @@ static void http_server_cleanup(void *arg) {
 
 static void http_server_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_http_server *srv = (nano_http_server *) NANO_PTR(xptr);
 
   // on_close callbacks scheduled here outlive the server object

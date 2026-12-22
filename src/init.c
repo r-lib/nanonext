@@ -1,6 +1,9 @@
 // nanonext - package level registrations --------------------------------------
 
 #include "nanonext.h"
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 uint64_t (*eln2)(void (*)(void *), void *, double, int) = NULL;
 
@@ -39,6 +42,14 @@ SEXP nano_reqAio;
 SEXP nano_sendAio;
 SEXP nano_success;
 SEXP nano_unresolved;
+
+int nano_forked = 0;
+
+#ifndef _WIN32
+static void nano_atfork_child(void) {
+  nano_forked = 1;
+}
+#endif
 
 static void RegisterSymbols(void) {
   nano_AioSymbol = Rf_install("aio");
@@ -195,4 +206,7 @@ void attribute_visible R_init_nanonext(DllInfo* dll) {
   R_registerRoutines(dll, NULL, callMethods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
   R_forceSymbols(dll, TRUE);
+#ifndef _WIN32
+  pthread_atfork(NULL, NULL, nano_atfork_child);
+#endif
 }

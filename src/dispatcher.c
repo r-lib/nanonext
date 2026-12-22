@@ -949,7 +949,7 @@ static void dispatcher_handle_release(nano_dispatcher_handle *h) {
 
 static void dispatcher_handle_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
 
   nano_dispatcher_handle *h = (nano_dispatcher_handle *) NANO_PTR(xptr);
   dispatcher_handle_release(h);

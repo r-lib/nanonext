@@ -186,7 +186,7 @@ static SEXP nano_unserialize_hook(SEXP x, SEXP hook_func) {
 
 void dialer_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_dialer *xp = (nng_dialer *) NANO_PTR(xptr);
   nng_dialer_close(*xp);
   free(xp);
@@ -195,7 +195,7 @@ void dialer_finalizer(SEXP xptr) {
 
 void listener_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_listener *xp = (nng_listener *) NANO_PTR(xptr);
   nng_listener_close(*xp);
   free(xp);
@@ -204,7 +204,7 @@ void listener_finalizer(SEXP xptr) {
 
 void socket_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_socket *xp = (nng_socket *) NANO_PTR(xptr);
   nng_close(*xp);
   free(xp);
@@ -213,7 +213,7 @@ void socket_finalizer(SEXP xptr) {
 
 void tls_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nng_tls_config *xp = (nng_tls_config *) NANO_PTR(xptr);
   nng_tls_config_free(xp);
 

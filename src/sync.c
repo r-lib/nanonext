@@ -222,7 +222,7 @@ static void cv_finalizer(SEXP xptr) {
 
 static void request_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_saio *saio = (nano_saio *) xp->cb;
   nng_aio_free(saio->aio);
