@@ -7,7 +7,7 @@
 
 static void stream_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_stream *xp = (nano_stream *) NANO_PTR(xptr);
   nng_stream_close(xp->stream);
   nng_stream_free(xp->stream);

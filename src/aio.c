@@ -197,7 +197,7 @@ static void iraio_complete(void *arg) {
 
 static void saio_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nano_list_do(FINALIZE, xp);
 
@@ -205,7 +205,7 @@ static void saio_finalizer(SEXP xptr) {
 
 static void iaio_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nng_aio_free(xp->aio);
   if (xp->data != NULL)
@@ -216,7 +216,7 @@ static void iaio_finalizer(SEXP xptr) {
 
 static void raio_finalizer(SEXP xptr) {
 
-  if (NANO_PTR(xptr) == NULL) return;
+  if (NANO_PTR(xptr) == NULL || nano_forked) return;
   nano_aio *xp = (nano_aio *) NANO_PTR(xptr);
   nng_aio_free(xp->aio);
   if (xp->data != NULL)

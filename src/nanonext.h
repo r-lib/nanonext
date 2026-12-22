@@ -360,6 +360,7 @@ typedef struct ws_message_s {
 
 extern uint64_t (*eln2)(void (*)(void *), void *, double, int);
 extern nng_mtx *nano_aio_mtx;
+extern int nano_forked;
 
 extern SEXP nano_AioSymbol;
 extern SEXP nano_ContextSymbol;
