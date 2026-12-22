@@ -93,7 +93,9 @@ test_that("unix:// uses UNIX domain sockets where the build supports them", {
   s1 <- socket("pair")
   local_reap(s1)
   res <- listen(s1, url, fail = "none")
-  if (.Platform$OS.type == "windows" && res == 9L) skip("AF_UNIX unavailable")
+  if (.Platform$OS.type == "windows" && res == 9L) {
+    skip("AF_UNIX unavailable")
+  }
   expect_equal(res, 0L)
   s2 <- socket("pair")
   local_reap(s2)
@@ -150,4 +152,18 @@ test_that("non-blocking sends and receives complete when possible", {
       expect_identical(call_aio(recv_aio(b, mode = "character", timeout = 0L))$data, "zero")
     }
   }
+})
+
+test_that("non-blocking respondent replies complete on an idle pipe", {
+  skip_if_system_nng()
+  url <- sprintf("inproc://%s", random(8))
+  surveyor <- socket("surveyor", listen = url)
+  local_reap(surveyor)
+  respondent <- socket("respondent", dial = url)
+  local_reap(respondent)
+  expect_equal(send(surveyor, "question", block = 5000L), 0L)
+  expect_identical(recv(respondent, block = 5000L), "question")
+  reply <- send_aio(respondent, "answer", timeout = 0L)
+  expect_equal(call_aio(reply)$result, 0L)
+  expect_identical(recv(surveyor, block = 5000L), "answer")
 })

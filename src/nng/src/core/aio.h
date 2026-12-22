@@ -87,6 +87,8 @@ extern void nni_aio_reset(nni_aio *);
 
 extern bool nni_aio_start(nni_aio *, nni_aio_cancel_fn, void *);
 
+extern bool nni_aio_start_immediate(nni_aio *, nni_aio_cancel_fn, void *);
+
 extern void nni_sleep_aio(nni_duration, nni_aio *);
 
 extern void nni_aio_skip_callback(nni_aio *, bool *);

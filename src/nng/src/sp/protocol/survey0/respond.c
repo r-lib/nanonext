@@ -153,7 +153,7 @@ resp0_ctx_send(void *arg, nni_aio *aio)
 	resp0_pipe *p;
 	nni_msg    *msg;
 	size_t      len;
-	uint32_t    pid;
+	bool        started;
 	int         rv;
 
 	msg = nni_aio_get_msg(aio);
@@ -164,7 +164,11 @@ resp0_ctx_send(void *arg, nni_aio *aio)
 	}
 
 	nni_mtx_lock(&s->mtx);
-	if (!nni_aio_start(aio, resp0_ctx_cancel_send, ctx)) {
+	p       = nni_id_get(&s->pipes, ctx->pipe_id);
+	started = ((p != NULL) && p->busy)
+	    ? nni_aio_start(aio, resp0_ctx_cancel_send, ctx)
+	    : nni_aio_start_immediate(aio, resp0_ctx_cancel_send, ctx);
+	if (!started) {
 		nni_mtx_unlock(&s->mtx);
 		return;
 	}
@@ -174,7 +178,6 @@ resp0_ctx_send(void *arg, nni_aio *aio)
 		nni_aio_finish_error(aio, NNG_ESTATE);
 		return;
 	}
-	pid             = ctx->pipe_id;
 	ctx->pipe_id    = 0;
 	ctx->btrace_len = 0;
 
@@ -186,7 +189,7 @@ resp0_ctx_send(void *arg, nni_aio *aio)
 
 	nni_sock_bump_tx(s->nsock, nni_msg_len(msg));
 
-	if ((p = nni_id_get(&s->pipes, pid)) == NULL) {
+	if (p == NULL) {
 		BUMP_STAT(&s->stat_tx_drop);
 		nni_mtx_unlock(&s->mtx);
 		nni_aio_set_msg(aio, NULL);
