@@ -27,10 +27,9 @@
 #   5. Windows AF_UNIX capability: define NNG_HAVE_UNIX_SOCKETS only when the
 #      toolchain provides <afunix.h>, so one static Makevars serves toolchains
 #      with and without it.
-#   6. Late aio abort: import nanomsg/nng#2457 so cancellation cannot overwrite
-#      a completed result, and retain a produced message or connection for its
-#      callback. An HTTP transaction cancelled between its stages no longer runs
-#      on.
+#   6. AIO and TCP dialer cancellation (nanomsg/nng#2460): preserve completed
+#      AIO results and prevent canceled TCP dialer callbacks from affecting a
+#      subsequent request. Delete this section once the pinned ref contains it.
 #   7. TLS send cancellation (nanomsg/nng#2451): cancelling the send at the
 #      head of the queue also aborts the transport receive, as a send waiting
 #      on the handshake otherwise ignores its timeout until the peer closes the
@@ -302,43 +301,46 @@ patch_perl core/defs.h '
 '
 
 # ---------------------------------------------------------------------------
-echo "6. Late aio abort ..."
+echo "6. AIO and TCP dialer cancellation ..."
 
-# Imported from nanomsg/nng#2457 (e3817eea).
+# Imported from nanomsg/nng#2460 (e99539f5), superseding #2457.
 patch_perl core/aio.h '
-  s/(\tbool         a_finishing;\n)(?!\tbool         a_done;)/$1\tbool         a_done;\n/;
+  s/\tbool         a_abort;/\tnng_err      a_abort;/;
+  s/^\tbool         a_done;\n//mg;
 ' '
-  /\tbool         a_finishing;\n\tbool         a_done;\n/
+  /\tnng_err      a_abort;/ && !/\ta_done\b/
 '
 patch_perl core/aio.c '
-  s/(\taio->a_abort            = false;\n)(?!\taio->a_done)/$1\taio->a_done             = false;\n/;
-  s/(\tnni_mtx_lock\(&eq->eq_mtx\);\n)(?!\taio->a_done = false;\n)(\tNNI_ASSERT\(!aio->a_stopped\);)/$1\taio->a_done = false;\n$2/;
-  s/(\tstopped        = aio->a_stop;\n)(?!\taio->a_done)/$1\taio->a_done    = true;\n/;
-  s/(\t\taio->a_stopped   = true;\n)(?!\t\taio->a_done      = true;\n)/$1\t\taio->a_done      = true;\n/;
-  s/(\t\taio->a_count     = 0;\n)(?!\t\taio->a_done      = true;\n)(\t\tNNI_ASSERT\(aio->a_result != NNG_OK\);)/$1\t\taio->a_done      = true;\n$2/;
-  s/(\t\taio->a_result    = aio->a_expire_ok \? NNG_OK : NNG_ETIMEDOUT;\n\t\taio->a_expire_ok = false;\n\t\taio->a_count     = 0;\n)(?!\t\taio->a_done      = true;\n)/$1\t\taio->a_done      = true;\n/;
-  s/(\t\t\t\taio->a_result  = rv;\n)(?!\t\t\t\taio->a_done    = true;\n)/$1\t\t\t\taio->a_done    = true;\n/;
-  s/\t\tif \(fn == NULL\) \{\n(?:\t\t\t\/\/[^\n]*\n)*\t\t\taio->a_abort  = true;/\t\tif (fn == NULL \&\&\n\t\t    (!aio->a_done || aio->a_finishing || nni_aio_busy(aio))) {\n\t\t\taio->a_abort  = true;/;
+  s/^\t+aio->a_done[^\n]*\n//mg;
+  s/\taio->a_abort            = false;/\taio->a_abort            = NNG_OK;/;
+  s/\tif \(aio->a_abort\) \{/\tif (aio->a_abort != NNG_OK) {\n\t\taio->a_result    = aio->a_abort;/;
+  s/\taio->a_abort     = false;/\taio->a_abort     = NNG_OK;/;
+  s/^\t\tNNI_ASSERT\(aio->a_result != NNG_OK\);\n//mg;
+  s/(\taio->a_cancel_arg = NULL;\n)\t\tif \(fn == NULL.*?\n\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;/$1\t\tif (fn == NULL) {\n\t\t\taio->a_abort = rv;/s;
 ' '
-  /\taio->a_abort            = false;\n\taio->a_done             = false;\n/ &&
-  /\tnni_mtx_lock\(&eq->eq_mtx\);\n\taio->a_done = false;\n\tNNI_ASSERT\(!aio->a_stopped\);/ &&
-  /\tstopped        = aio->a_stop;\n\taio->a_done    = true;\n/ &&
-  /\t\taio->a_stopped   = true;\n\t\taio->a_done      = true;\n/ &&
-  /\t\taio->a_count     = 0;\n\t\taio->a_done      = true;\n\t\tNNI_ASSERT\(aio->a_result != NNG_OK\);/ &&
-  /\t\taio->a_result    = aio->a_expire_ok \? NNG_OK : NNG_ETIMEDOUT;\n\t\taio->a_expire_ok = false;\n\t\taio->a_count     = 0;\n\t\taio->a_done      = true;\n/ &&
-  /\taio->a_result  = rv;\n\t\t\t\taio->a_done    = true;\n\t\t\t\taio->a_sleep   = false;/ &&
-  (/\t\tif \(fn == NULL &&\n\t\t    \(!aio->a_done \|\| aio->a_finishing \|\| nni_aio_busy\(aio\)\)\) \{/ ||
-   /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\) &&\n\t\t    \(!aio->a_done \|\| aio->a_finishing \|\| nni_aio_busy\(aio\)\)\) \{/) &&
-  (() = /aio->a_abort  = true;/g) == 1 &&
-  !/nni_aio_abort_pending/
+  /\taio->a_abort            = NNG_OK;/ &&
+  /\tif \(aio->a_abort != NNG_OK\) \{\n\t\taio->a_result    = aio->a_abort;\n\t\taio->a_sleep     = false;\n\t\taio->a_abort     = NNG_OK;/ &&
+  /\t\tif \(fn == NULL\) \{\n\t\t\taio->a_abort = rv;\n\t\t\}/ &&
+  !/a_done/ &&
+  !/aio->a_abort\s*=\s*(?:false|true)\b/
 '
 
-# Providers chain operations on internal aios and rely on a late nni_aio_abort()
-# reaching the callback of a finished stage. Preserve only produced outputs.
-patch_perl core/aio.c '
-  s/\t\tif \(fn == NULL &&\n\t\t    \(!aio->a_done \|\| aio->a_finishing \|\| nni_aio_busy\(aio\)\)\) \{/\t\tif (fn == NULL \&\&\n\t\t    !(aio->a_done \&\& (aio->a_msg != NULL ||\n\t\t                       aio->a_outputs[0] != NULL)) \&\&\n\t\t    (!aio->a_done || aio->a_finishing || nni_aio_busy(aio))) {/;
+patch_perl core/tcp.c '
+  s/(#include "url.h"\n\n)(?!typedef enum)/$1typedef enum {\n\tTCP_AIO_IDLE,\n\tTCP_AIO_PENDING,\n\tTCP_AIO_CANCELED\n} tcp_aio_state;\n\n/;
+  s/typedef struct \{.*?\n\} tcp_dialer;/typedef struct {\n\tnng_stream_dialer ops;\n\tchar              host[256];\n\tuint16_t          port;\n\tint               af;\n\tbool              closed;\n\tnng_sockaddr      sa;\n\tnni_tcp_dialer   *d;\n\tnni_aio           resaio;\n\tnni_aio           conaio;\n\tnni_list          conaios;\n\ttcp_aio_state     res_state;\n\ttcp_aio_state     con_state;\n\tnni_mtx           mtx;\n\tnni_resolv_item   resolv;\n} tcp_dialer;/s;
+  s/static void\ntcp_dial_cancel\([^\n]*\)\n\{.*?\n\}/static void\ntcp_dial_cancel(nni_aio *aio, void *arg, nng_err rv)\n{\n\ttcp_dialer *d = arg;\n\n\tnni_mtx_lock(&d->mtx);\n\tif (nni_aio_list_active(aio)) {\n\t\tnni_aio_list_remove(aio);\n\t\tnni_aio_finish_error(aio, rv);\n\n\t\tif (nni_list_empty(&d->conaios)) {\n\t\t\tif (d->res_state == TCP_AIO_PENDING) {\n\t\t\t\td->res_state = TCP_AIO_CANCELED;\n\t\t\t}\n\t\t\tif (d->con_state == TCP_AIO_PENDING) {\n\t\t\t\td->con_state = TCP_AIO_CANCELED;\n\t\t\t}\n\t\t\tnni_aio_abort(&d->conaio, NNG_ECANCELED);\n\t\t\tnni_aio_abort(&d->resaio, NNG_ECANCELED);\n\t\t}\n\t}\n\tnni_mtx_unlock(&d->mtx);\n}/s;
+  s/static void\ntcp_dial_start_next\([^\n]*\)\n\{.*?\n\}/static void\ntcp_dial_start_next(tcp_dialer *d)\n{\n\tif (nni_list_empty(&d->conaios) ||\n\t    d->res_state == TCP_AIO_CANCELED ||\n\t    d->con_state == TCP_AIO_CANCELED) {\n\t\treturn;\n\t}\n\tmemset(&d->resolv, 0, sizeof(d->resolv));\n\td->resolv.ri_family  = d->af;\n\td->resolv.ri_passive = false;\n\td->resolv.ri_host    = d->host;\n\td->resolv.ri_port    = d->port;\n\td->resolv.ri_sa      = &d->sa;\n\n\td->res_state = TCP_AIO_PENDING;\n\tnni_resolv(&d->resolv, &d->resaio);\n}/s;
+  s/static void\ntcp_dial_res_cb\([^\n]*\)\n\{.*?\n\}/static void\ntcp_dial_res_cb(void *arg)\n{\n\ttcp_dialer *d = arg;\n\tnni_aio    *aio;\n\tnng_err     rv;\n\tbool        canceled;\n\n\tnni_mtx_lock(&d->mtx);\n\tcanceled     = d->res_state == TCP_AIO_CANCELED;\n\td->res_state = TCP_AIO_IDLE;\n\tif (d->closed || canceled ||\n\t    ((aio = nni_list_first(&d->conaios)) == NULL)) {\n\t\tif (d->closed) {\n\t\t\twhile ((aio = nni_list_first(&d->conaios)) != NULL) {\n\t\t\t\tnni_list_remove(&d->conaios, aio);\n\t\t\t\tnni_aio_finish_error(aio, NNG_ECLOSED);\n\t\t\t}\n\t\t} else if (canceled) {\n\t\t\ttcp_dial_start_next(d);\n\t\t}\n\t\tnni_mtx_unlock(&d->mtx);\n\t\treturn;\n\t}\n\n\tif ((rv = nni_aio_result(&d->resaio)) != NNG_OK) {\n\t\tnni_list_remove(&d->conaios, aio);\n\t\tnni_aio_finish_error(aio, rv);\n\n\t\ttcp_dial_start_next(d);\n\n\t} else {\n\t\td->con_state = TCP_AIO_PENDING;\n\t\tnni_tcp_dial(d->d, &d->sa, &d->conaio);\n\t}\n\n\tnni_mtx_unlock(&d->mtx);\n}/s;
+  s/static void\ntcp_dial_con_cb\([^\n]*\)\n\{.*?\n\}/static void\ntcp_dial_con_cb(void *arg)\n{\n\ttcp_dialer *d = arg;\n\tnng_aio    *aio;\n\tnng_err     rv;\n\tbool        canceled;\n\n\tnni_mtx_lock(&d->mtx);\n\trv           = nni_aio_result(&d->conaio);\n\tcanceled     = d->con_state == TCP_AIO_CANCELED;\n\td->con_state = TCP_AIO_IDLE;\n\tif ((d->closed) || canceled ||\n\t    ((aio = nni_list_first(&d->conaios)) == NULL)) {\n\t\tif (rv == NNG_OK) {\n\t\t\tnng_stream_close(nni_aio_get_output(&d->conaio, 0));\n\t\t\tnng_stream_stop(nni_aio_get_output(&d->conaio, 0));\n\t\t\tnng_stream_free(nni_aio_get_output(&d->conaio, 0));\n\t\t\tnni_aio_set_output(&d->conaio, 0, NULL);\n\t\t}\n\t\tif (canceled && !d->closed) {\n\t\t\ttcp_dial_start_next(d);\n\t\t}\n\t\tnni_mtx_unlock(&d->mtx);\n\t\treturn;\n\t}\n\tnni_list_remove(&d->conaios, aio);\n\tif (rv != NNG_OK) {\n\t\tnni_aio_finish_error(aio, rv);\n\t} else {\n\t\tnni_aio_set_output(aio, 0, nni_aio_get_output(&d->conaio, 0));\n\t\tnni_aio_finish(aio, 0, 0);\n\t}\n\n\ttcp_dial_start_next(d);\n\tnni_mtx_unlock(&d->mtx);\n}/s;
 ' '
-  /\t\tif \(fn == NULL &&\n\t\t    !\(aio->a_done && \(aio->a_msg != NULL \|\|\n\t\t                       aio->a_outputs\[0\] != NULL\)\) &&\n\t\t    \(!aio->a_done \|\| aio->a_finishing \|\| nni_aio_busy\(aio\)\)\) \{\n\t\t\taio->a_abort  = true;\n\t\t\taio->a_result = rv;\n/
+  /typedef enum \{\n\tTCP_AIO_IDLE,\n\tTCP_AIO_PENDING,\n\tTCP_AIO_CANCELED\n\} tcp_aio_state;/ &&
+  /\ttcp_aio_state     res_state;\n\ttcp_aio_state     con_state;/ &&
+  /\td->res_state = TCP_AIO_PENDING;\n\tnni_resolv/ &&
+  /\t\td->con_state = TCP_AIO_PENDING;\n\t\tnni_tcp_dial/ &&
+  /\tcanceled     = d->res_state == TCP_AIO_CANCELED;\n\td->res_state = TCP_AIO_IDLE;/ &&
+  /\tcanceled     = d->con_state == TCP_AIO_CANCELED;\n\td->con_state = TCP_AIO_IDLE;/ &&
+  /if \(nni_list_empty\(&d->conaios\) \|\|\n\t    d->res_state == TCP_AIO_CANCELED \|\|\n\t    d->con_state == TCP_AIO_CANCELED\)/ &&
+  /\t\tif \(canceled && !d->closed\) \{\n\t\t\ttcp_dial_start_next\(d\);/
 '
 
 # ---------------------------------------------------------------------------

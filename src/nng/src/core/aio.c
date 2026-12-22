@@ -279,8 +279,7 @@ nni_aio_reset(nni_aio *aio)
 {
 	aio->a_result           = NNG_OK;
 	aio->a_count            = 0;
-	aio->a_abort            = false;
-	aio->a_done             = false;
+	aio->a_abort            = NNG_OK;
 	aio->a_expire_ok        = false;
 	aio->a_sleep            = false;
 	aio->a_skipped_callback = NULL;
@@ -326,7 +325,6 @@ nni_aio_start_impl(
 	nni_task_prep(&aio->a_task);
 
 	nni_mtx_lock(&eq->eq_mtx);
-	aio->a_done = false;
 	NNI_ASSERT(!aio->a_stopped);
 	if (aio->a_stop || eq->eq_stop) {
 		aio->a_stop      = true;
@@ -335,18 +333,16 @@ nni_aio_start_impl(
 		aio->a_count     = 0;
 		aio->a_result    = NNG_ESTOPPED;
 		aio->a_stopped   = true;
-		aio->a_done      = true;
 		nni_mtx_unlock(&eq->eq_mtx);
 		nni_task_dispatch(&aio->a_task);
 		return (false);
 	}
-	if (aio->a_abort) {
+	if (aio->a_abort != NNG_OK) {
+		aio->a_result    = aio->a_abort;
 		aio->a_sleep     = false;
-		aio->a_abort     = false;
+		aio->a_abort     = NNG_OK;
 		aio->a_expire_ok = false;
 		aio->a_count     = 0;
-		aio->a_done      = true;
-		NNI_ASSERT(aio->a_result != NNG_OK);
 		nni_mtx_unlock(&eq->eq_mtx);
 		nni_task_dispatch(&aio->a_task);
 		return (false);
@@ -357,7 +353,6 @@ nni_aio_start_impl(
 		aio->a_result    = aio->a_expire_ok ? NNG_OK : NNG_ETIMEDOUT;
 		aio->a_expire_ok = false;
 		aio->a_count     = 0;
-		aio->a_done      = true;
 		nni_mtx_unlock(&eq->eq_mtx);
 		nni_task_dispatch(&aio->a_task);
 		return (false);
@@ -401,12 +396,8 @@ nni_aio_abort(nni_aio *aio, nng_err rv)
 		arg               = aio->a_cancel_arg;
 		aio->a_cancel_fn  = NULL;
 		aio->a_cancel_arg = NULL;
-		if (fn == NULL &&
-		    !(aio->a_done && (aio->a_msg != NULL ||
-		                       aio->a_outputs[0] != NULL)) &&
-		    (!aio->a_done || aio->a_finishing || nni_aio_busy(aio))) {
-			aio->a_abort  = true;
-			aio->a_result = rv;
+		if (fn == NULL) {
+			aio->a_abort = rv;
 		}
 		nni_mtx_unlock(&eq->eq_mtx);
 
@@ -431,7 +422,6 @@ nni_aio_finish_impl(
 	started        = aio->a_started;
 	aio->a_started = false;
 	stopped        = aio->a_stop;
-	aio->a_done    = true;
 	if (stopped) {
 		aio->a_count  = 0;
 		aio->a_result = NNG_ESTOPPED;
@@ -685,7 +675,6 @@ nni_aio_expire_loop(void *arg)
 
 			if (aio->a_sleep) {
 				aio->a_result  = rv;
-				aio->a_done    = true;
 				aio->a_sleep   = false;
 				aio->a_started = false;
 				nni_task_dispatch(&aio->a_task);
