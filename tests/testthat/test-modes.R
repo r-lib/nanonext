@@ -159,7 +159,7 @@ test_that("non-blocking respondent replies complete on an idle pipe", {
   url <- sprintf("inproc://%s", random(8))
   surveyor <- socket("surveyor", listen = url)
   local_reap(surveyor)
-  respondent <- socket("respondent", dial = url)
+  respondent <- socket("respondent", dial = url, autostart = NA)
   local_reap(respondent)
   expect_equal(send(surveyor, "question", block = 5000L), 0L)
   expect_identical(recv(respondent, block = 5000L), "question")
