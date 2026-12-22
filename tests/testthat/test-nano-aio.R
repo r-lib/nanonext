@@ -214,7 +214,7 @@ test_that("stop_aio cancels every aio in a named list exactly once", {
   expect_null(stop_aio(aios))
 })
 
-test_that("race_aio returns resolution order without consuming cv signals", {
+test_that("race_aio returns the first resolved aio in list order without consuming cv signals", {
   make_pair <- function() {
     url <- sprintf("inproc://%s", basename(tempfile()))
     rx <- socket("pair", listen = url)
@@ -237,6 +237,7 @@ test_that("race_aio returns resolution order without consuming cv signals", {
   expect_identical(unresolved(first_aio), TRUE)
   expect_identical(second_aio$data, "second")
   expect_equal(send(first$tx, "first", mode = "raw", block = 5000L), 0L)
+  expect_equal(race_aio(aios[1L], signals), 1L)
   expect_equal(race_aio(aios, signals), 1L)
   expect_equal(cv_value(signals), 2L)
   expect_identical(first_aio$data, "first")
