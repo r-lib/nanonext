@@ -15,4 +15,5 @@ test_that("objects are safely garbage collected in a forked process", {
   expect_equal(collect_in_fork(function() close(socket("pair", listen = url()))), "collected")
   expect_equal(collect_in_fork(function() context(socket("rep", listen = url()))), "collected")
   expect_equal(collect_in_fork(function() send_aio(socket("pair", listen = url()), "test", timeout = 100L)), "collected")
+  expect_equal(collect_in_fork(function() cv() %~>% cv()), "collected")
 })
