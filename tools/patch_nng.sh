@@ -27,9 +27,10 @@
 #   5. Windows AF_UNIX capability: define NNG_HAVE_UNIX_SOCKETS only when the
 #      toolchain provides <afunix.h>, so one static Makevars serves toolchains
 #      with and without it.
-#   6. AIO and TCP dialer cancellation (nanomsg/nng#2460): preserve completed
-#      AIO results and prevent canceled TCP dialer callbacks from affecting a
-#      subsequent request. Delete this section once the pinned ref contains it.
+#   6. AIO and HTTP/TCP cancellation (nanomsg/nng#2460): preserve completed AIO
+#      results, prevent canceled TCP dialer callbacks from affecting a
+#      subsequent request, and retain HTTP cancellation across transaction
+#      stages. Delete this section once the pinned ref contains it.
 #   7. TLS send cancellation (nanomsg/nng#2451): cancelling the send at the
 #      head of the queue also aborts the transport receive, as a send waiting
 #      on the handshake otherwise ignores its timeout until the peer closes the
@@ -301,9 +302,9 @@ patch_perl core/defs.h '
 '
 
 # ---------------------------------------------------------------------------
-echo "6. AIO and TCP dialer cancellation ..."
+echo "6. AIO and HTTP/TCP cancellation ..."
 
-# Imported from nanomsg/nng#2460 (e99539f5), superseding #2457.
+# Imported from nanomsg/nng#2460 (d1620666), superseding #2457.
 patch_perl core/aio.h '
   s/\tbool         a_abort;/\tnng_err      a_abort;/;
   s/^\tbool         a_done;\n//mg;
@@ -341,6 +342,16 @@ patch_perl core/tcp.c '
   /\tcanceled     = d->con_state == TCP_AIO_CANCELED;\n\td->con_state = TCP_AIO_IDLE;/ &&
   /if \(nni_list_empty\(&d->conaios\) \|\|\n\t    d->res_state == TCP_AIO_CANCELED \|\|\n\t    d->con_state == TCP_AIO_CANCELED\)/ &&
   /\t\tif \(canceled && !d->closed\) \{\n\t\t\ttcp_dial_start_next\(d\);/
+'
+
+patch_perl supplemental/http/http_client.c '
+  s/(\thttp_txn_state   state;\n)(?!\tnng_err)/$1\tnng_err          err;\n/;
+  s/(\tif \(\(rv = nni_aio_result\(&txn->aio\)\)) != NNG_OK\) \{/$1 == NNG_OK) {\n\t\trv = txn->err;\n\t}\n\tif (rv != NNG_OK) {/;
+  s/(\tif \(nni_aio_list_active\(aio\)\) \{\n)(\t\tnni_aio_abort\(&txn->aio, rv\);)/$1\t\ttxn->err = rv;\n$2/;
+' '
+  /\thttp_txn_state   state;\n\tnng_err          err;\n/ &&
+  /\tif \(\(rv = nni_aio_result\(&txn->aio\)\) == NNG_OK\) \{\n\t\trv = txn->err;\n\t\}\n\tif \(rv != NNG_OK\) \{\n\t\thttp_txn_finish_aios\(txn, rv\);/ &&
+  /\tif \(nni_aio_list_active\(aio\)\) \{\n\t\ttxn->err = rv;\n\t\tnni_aio_abort\(&txn->aio, rv\);/
 '
 
 # ---------------------------------------------------------------------------
