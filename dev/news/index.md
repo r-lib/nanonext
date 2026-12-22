@@ -13,6 +13,10 @@
   while its promise is being created (thanks
   [@ColinFay](https://github.com/ColinFay),
   [\#376](https://github.com/r-lib/nanonext/issues/376)).
+- Fixes a crash or error when an
+  [`http_server()`](https://nanonext.r-lib.org/dev/reference/http_server.md)
+  is garbage collected with WebSocket or streaming connections still
+  open.
 
 ## nanonext 1.10.4
 
