@@ -556,9 +556,9 @@ static void ws_accept_cb(void *arg) {
     nng_mtx_lock(srv->mtx);
     conn->id = ++srv->conn_counter;
     DL_PREPEND(info->conns, conn);
-    nng_mtx_unlock(srv->mtx);
-
+    // under the lock so that on_close, which frees the connection, is queued after
     later2(ws_invoke_onopen, ws);
+    nng_mtx_unlock(srv->mtx);
   }
 
   next:
@@ -1251,9 +1251,10 @@ static void stream_handler_cb(nng_http *http_conn, void *arg, nng_aio *aio) {
   nng_mtx_lock(srv->mtx);
   conn->id = ++srv->conn_counter;
   DL_PREPEND(info->conns, conn);
+  // under the lock so that on_close, which frees the connection, is queued after
+  later2(stream_invoke_onrequest, conn);
   nng_mtx_unlock(srv->mtx);
 
-  later2(stream_invoke_onrequest, conn);
   nng_aio_finish(aio, NNG_OK);
 
 }
@@ -1265,10 +1266,8 @@ static void stream_invoke_onrequest(void *arg) {
   nano_http_handler_info *info = conn->handler;
   nano_http_server *srv = info->server;
 
-  if (!conn_is_open(conn)) {
-    conn_cleanup(conn);
+  if (!conn_is_open(conn))
     return;
-  }
 
   SEXP xptr;
   PROTECT(xptr = R_MakeExternalPtr(conn, nano_ConnSymbol, R_NilValue));
