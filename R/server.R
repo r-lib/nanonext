@@ -52,6 +52,8 @@
 #' See `vignette("v04-web", package = "nanonext")` for the full specification
 #' of the supported fields.
 #'
+#' @inheritSection tls_config Builds without TLS
+#'
 #' @examplesIf interactive() && requireNamespace("later", quietly = TRUE)
 #' # Simple HTTP server
 #' server <- http_server(
@@ -95,6 +97,7 @@
 #'   )
 #' )
 #'
+#' @examplesIf interactive() && requireNamespace("later", quietly = TRUE) && !startsWith(nng_version()[2L], "none")
 #' # HTTPS server with self-signed certificate
 #' cert <- write_cert(cn = "127.0.0.1")
 #' cfg <- tls_config(server = cert$server)
@@ -123,6 +126,7 @@
 #' @export
 #'
 http_server <- function(url, handlers = list(), tls = NULL) {
+  .Call(rnng_tls_guard, url, tls)
   if (is.integer(handlers$type)) {
     handlers <- list(handlers)
   }

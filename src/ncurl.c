@@ -516,6 +516,8 @@ SEXP nano_aio_http_status(SEXP env) {
 SEXP rnng_ncurl(SEXP http, SEXP convert, SEXP follow, SEXP method, SEXP headers,
                 SEXP data, SEXP response, SEXP timeout, SEXP tls) {
 
+  nano_tls_guard(http, tls);
+
   const char *addr = CHAR(STRING_ELT(http, 0));
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);
   if (tls != R_NilValue && NANO_PTR_CHECK(tls, nano_TlsSymbol))
@@ -560,6 +562,13 @@ SEXP rnng_ncurl(SEXP http, SEXP convert, SEXP follow, SEXP method, SEXP headers,
       nano_handle_release(&handle);
       nng_url_free(handle.url);
       handle.url = newurl;
+#ifdef NANONEXT_NO_TLS
+      if (nano_url_secure(newurl)) {
+        nng_url_free(newurl);
+        nng_aio_free(aio);
+        return nano_no_tls();
+      }
+#endif
       goto relocall;
     }
   }
@@ -583,6 +592,8 @@ SEXP rnng_ncurl(SEXP http, SEXP convert, SEXP follow, SEXP method, SEXP headers,
 
 SEXP rnng_ncurl_aio(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP data,
                     SEXP response, SEXP timeout, SEXP tls, SEXP clo) {
+
+  nano_tls_guard(http, tls);
 
   const char *httr = CHAR(STRING_ELT(http, 0));
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);
@@ -670,6 +681,8 @@ static int nano_session_connect(nano_aio *haio, nano_handle *handle) {
 
 SEXP rnng_ncurl_session(SEXP http, SEXP convert, SEXP method, SEXP headers, SEXP data,
                         SEXP response, SEXP timeout, SEXP tls) {
+
+  nano_tls_guard(http, tls);
 
   const char *httr = CHAR(STRING_ELT(http, 0));
   const nng_duration dur = timeout == R_NilValue ? NNG_DURATION_DEFAULT : (nng_duration) nano_integer(timeout);

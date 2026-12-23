@@ -1,4 +1,4 @@
-# server constructors and connections validate their inputs
+# http_server() validates `tls`
 
     Code
       http_server("http://127.0.0.1:29995", tls = "invalid")
@@ -6,7 +6,7 @@
       Error in `http_server()`:
       ! `tls` is not a valid TLS Configuration
 
----
+# server constructors and connections validate their inputs
 
     Code
       close(fakeserver)

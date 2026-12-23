@@ -57,13 +57,51 @@ SEXP rnng_random(SEXP n, SEXP convert) {
 
 }
 
+// TLS requests ----------------------------------------------------------------
+
+// errors if TLS is requested in a build without it, before any other effects
+SEXP rnng_tls_guard(SEXP url, SEXP tls) {
+  nano_tls_guard(url, tls);
+  return R_NilValue;
+}
+
 #ifdef NANONEXT_NO_TLS
 
-// Stubs for builds without TLS ------------------------------------------------
+#include "no_tls.h"
 
-static SEXP nano_no_tls(void) {
-  Rf_error("nanonext was built without TLS support");
+SEXP nano_no_tls(void) {
+  Rf_error("%s", NANO_NO_TLS_MESSAGE);
   return R_NilValue;
+}
+
+int nano_url_secure(const nng_url *up) {
+
+  static const char *schemes[] = {
+    "https", "tls+tcp", "tls+tcp4", "tls+tcp6", "wss", "wss4", "wss6"
+  };
+  const char *scheme = nng_url_scheme(up);
+  for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
+    if (!strcmp(scheme, schemes[i]))
+      return 1;
+  }
+  return 0;
+
+}
+
+void nano_tls_guard(SEXP url, SEXP tls) {
+
+  if (tls != R_NilValue)
+    nano_no_tls();
+
+  nng_url *up;
+  if (TYPEOF(url) != STRSXP || XLENGTH(url) == 0 || nng_url_parse(&up, CHAR(STRING_ELT(url, 0))))
+    return;
+
+  const int secure = nano_url_secure(up);
+  nng_url_free(up);
+  if (secure)
+    nano_no_tls();
+
 }
 
 SEXP rnng_write_cert(SEXP cn, SEXP valid) {

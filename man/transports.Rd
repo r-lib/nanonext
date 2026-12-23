@@ -141,8 +141,13 @@ transports.
 
 
 The TLS transport provides communication support between peers across a
-TCP/IP network using TLS v1.2 on top of TCP. Both IPv4 and IPv6 are supported
-when supported by the underlying platform.
+TCP/IP network using TLS on top of TCP. TLS 1.2 and 1.3 are supported. By
+default, the highest version supported by both peers is negotiated. Use the
+\code{version} argument of \code{\link[=tls_config]{tls_config()}} to require a specific version. Both IPv4
+and IPv6 are supported when supported by the underlying platform.
+
+The TLS and secure WebSocket transports are not available if nanonext was built
+without TLS - see \code{\link[=tls_config]{tls_config()}}.
 
 \strong{[URI, tls+tcp://]} This transport uses URIs using the scheme tls+tcp://,
 followed by an IP address or hostname, followed by a colon and finally a TCP

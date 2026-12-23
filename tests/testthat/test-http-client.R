@@ -286,6 +286,7 @@ test_that("streaming responses survive partial writes and use default reasons", 
 test_that("HTTPS timeouts apply while the TLS handshake is stalled", {
   skip_on_cran()
   skip_if_system_nng()
+  skip_if_no_tls()
   port <- 20000L + sample.int(20000L, 1L)
   readyfile <- gsub("\\", "/", tempfile(), fixed = TRUE)
   script <- tempfile(fileext = ".R")

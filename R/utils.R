@@ -157,7 +157,7 @@ parse_url <- function(url) .Call(rnng_url_parse, url)
 #'
 #' @return Logical value TRUE or FALSE.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' nc <- call_aio(ncurl_aio("https://postman-echo.com/get", timeout = 1000L))
 #' is_aio(nc)
 #'
@@ -178,7 +178,7 @@ is_aio <- function(x) inherits(x, c("recvAio", "sendAio"))
 #'
 is_nano <- function(x) inherits(x, c("nano", "nanoObject"))
 
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' s <- ncurl_session("https://postman-echo.com/get", timeout = 1000L)
 #' is_ncurl_session(s)
 #' if (is_ncurl_session(s)) close(s)

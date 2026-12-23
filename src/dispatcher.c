@@ -988,6 +988,8 @@ int dispatch_cancel_direct(void *handle, int id) {
 SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
                            SEXP serial, SEXP stream, SEXP capacity) {
 
+  nano_tls_guard(url, tls);
+
   int xc;
   nng_listener listener = NNG_LISTENER_INITIALIZER;
   nano_dispatcher_handle *h = NULL;

@@ -295,6 +295,7 @@ static const R_CallMethodDef callMethods[] = {
   {"rnng_suspend_interrupts", (DL_FUNC) &rnng_suspend_interrupts, 1},
   {"rnng_test_hook", (DL_FUNC) &rnng_test_hook, 3},
   {"rnng_tls_config", (DL_FUNC) &rnng_tls_config, 5},
+  {"rnng_tls_guard", (DL_FUNC) &rnng_tls_guard, 2},
   {"rnng_traverse_precious", (DL_FUNC) &rnng_traverse_precious, 0},
   {"rnng_unresolved", (DL_FUNC) &rnng_unresolved, 1},
   {"rnng_unresolved2", (DL_FUNC) &rnng_unresolved2, 1},

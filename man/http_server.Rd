@@ -63,6 +63,17 @@ See \code{vignette("v04-web", package = "nanonext")} for the full specification
 of the supported fields.
 }
 
+\section{Builds without TLS}{
+
+
+TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+installed from source. Otherwise, nanonext is built without TLS. In that case,
+requesting TLS is always an immediate error which explains how to enable it.
+This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+any value supplied to a \code{tls} argument, \code{tls_config()} and \code{\link[=write_cert]{write_cert()}}. Use
+\code{\link[=nng_version]{nng_version()}} to check whether TLS is available.
+}
+
 \examples{
 \dontshow{if (interactive() && requireNamespace("later", quietly = TRUE)) withAutoprint(\{ # examplesIf}
 # Simple HTTP server
@@ -106,7 +117,8 @@ server <- http_server(
     handler_ws("/upper", function(ws, data) ws$send(toupper(data)), textframes = TRUE)
   )
 )
-
+\dontshow{\}) # examplesIf}
+\dontshow{if (interactive() && requireNamespace("later", quietly = TRUE) && !startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 # HTTPS server with self-signed certificate
 cert <- write_cert(cn = "127.0.0.1")
 cfg <- tls_config(server = cert$server)

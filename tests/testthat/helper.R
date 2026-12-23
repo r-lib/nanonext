@@ -54,9 +54,9 @@ snapshot_transform <- function(x) {
   gsub("<tempdir>/file[[:xdigit:]]+", "<tempfile>", x)
 }
 
-skip_if_no_tls <- function() {
-  skip_if(nng_version()[2L] == "none (built without TLS)", "Built without TLS")
-}
+has_tls <- function() nng_version()[2L] != "none (built without TLS)"
+
+skip_if_no_tls <- function() skip_if_not(has_tls(), "Built without TLS")
 
 # credentials in fixtures/tls, concatenated into a single PEM string
 tls_pem <- function(...) {

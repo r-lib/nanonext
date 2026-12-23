@@ -12,8 +12,6 @@ Authors@R: c(
            comment = "NNG library"),
     person("Capitar IT Group BV", role = "cph",
            comment = "NNG library"),
-    person("The Mbed TLS Contributors", role = "cph",
-           comment = "Mbed TLS library"),
     person("Pierre", "L'Ecuyer", role = "cph",
            comment = "RngStreams library"),
     person("sakura authors", role = "cph",
@@ -54,6 +52,7 @@ Config/testthat/edition: 3
 Config/testthat/parallel: false
 Config/usethis/last-upkeep: 2026-07-11
 Encoding: UTF-8
-SystemRequirements: 'libnng' >= 2.2.0 and 'libmbedtls' 3.6 (optional,
-    bundled sources compiled otherwise); on Windows, Rtools42 or newer
-    (64-bit UCRT)
+SystemRequirements: OpenSSL >= 3.5 (optional, for TLS): libssl-dev (deb),
+    openssl-devel (rpm); 'libnng' >= 2.2.0 (optional, bundled sources
+    compiled otherwise); on Windows, Rtools42 or newer (64-bit UCRT),
+    with Rtools45 or newer for TLS

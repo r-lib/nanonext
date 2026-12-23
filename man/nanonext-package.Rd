@@ -81,7 +81,7 @@ this is where new connections will be accepted.
 
 
 NNG: \url{https://nng.nanomsg.org/} \cr
-Mbed TLS: \url{https://www.trustedfirmware.org/projects/mbed-tls/}
+OpenSSL: \url{https://www.openssl.org/}
 }
 
 \seealso{
@@ -107,7 +107,6 @@ Other contributors:
   \item Hibiki AI Limited [copyright holder]
   \item Staysail Systems, Inc. (NNG library) [copyright holder]
   \item Capitar IT Group BV (NNG library) [copyright holder]
-  \item The Mbed TLS Contributors (Mbed TLS library) [copyright holder]
   \item Pierre L'Ecuyer (RngStreams library) [copyright holder]
   \item sakura authors (Serialization hooks) [copyright holder]
   \item R Consortium (ROR: 01z833950, \verb{https://ror.org/01z833950}) [funder]

@@ -85,6 +85,10 @@ launch_server <- function(settings, host = NULL, port = NULL, ...) {
     stop("`settings` must specify a `constructor`.")
   }
 
+  # we use `$` because it will be null if not provided
+  cfg_tls <- cfg$options$tls
+  .Call(rnng_tls_guard, NULL, cfg_tls)
+
   handlers <- constructor_handlers(cfg$constructor)
 
   if (!length(handlers)) {
@@ -92,8 +96,6 @@ launch_server <- function(settings, host = NULL, port = NULL, ...) {
   }
 
   # only create the tls config if provided
-  # we use `$` because it will be null if not provided
-  cfg_tls <- cfg$options$tls
   tls_opts <- if (!is.null(cfg_tls)) {
     do.call(tls_config, tls_args(cfg_tls))
   }

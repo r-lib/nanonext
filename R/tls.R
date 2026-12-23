@@ -23,6 +23,15 @@
 #'   <https://www.ccadb.org/resources> (select the Server Authentication SSL/TLS
 #'   certificates text file). *This link is not endorsed; use at your own risk.*
 #'
+#' @section Builds without TLS:
+#'
+#' TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+#' installed from source. Otherwise, nanonext is built without TLS. In that case,
+#' requesting TLS is always an immediate error which explains how to enable it.
+#' This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+#' any value supplied to a `tls` argument, `tls_config()` and [write_cert()]. Use
+#' [nng_version()] to check whether TLS is available.
+#'
 #' @param client **either** the character path to a file containing X.509
 #'   certificate(s) in PEM format, comprising the certificate authority
 #'   certificate chain (and revocation list if present), used to validate
@@ -53,7 +62,7 @@
 #'
 #' @return A 'tlsConfig' object.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' tls <- tls_config()
 #' tls
 #' ncurl("https://postman-echo.com/get", timeout = 1000L, tls = tls)
@@ -73,6 +82,7 @@ tls_config <- function(
   auth = is.null(server),
   version = c("1.2", "1.3")
 ) {
+  .Call(rnng_tls_guard, NULL, TRUE)
   minor <- match(version, c("1.2", "1.3")) + 1L
   if (
     !is.character(version) || !length(minor) || anyNA(minor) || is.unsorted(minor, strictly = TRUE)
@@ -106,7 +116,9 @@ tls_config <- function(
 #' @return A list of length 2, comprising `$server` and `$client`. These may be
 #'   passed directly to the relevant argument of [tls_config()].
 #'
-#' @examplesIf interactive()
+#' @inheritSection tls_config Builds without TLS
+#'
+#' @examplesIf interactive() && !startsWith(nng_version()[2L], "none")
 #' cert <- write_cert(cn = "127.0.0.1")
 #' ser <- tls_config(server = cert$server)
 #' cli <- tls_config(client = cert$client)

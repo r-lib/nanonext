@@ -73,6 +73,8 @@
 #'
 #' Please see [transports] for further documentation.
 #'
+#' @inheritSection tls_config Builds without TLS
+#'
 #' @examples
 #' s <- socket(protocol = "req", listen = "inproc://nanosocket")
 #' s

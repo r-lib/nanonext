@@ -506,6 +506,17 @@ void pipe_cb_signal(nng_pipe, nng_pipe_ev, void *);
 void pipe_cb_monitor(nng_pipe, nng_pipe_ev, void *);
 void tls_finalizer(SEXP);
 
+#ifdef NANONEXT_NO_TLS
+SEXP nano_no_tls(void);
+int nano_url_secure(const nng_url *);
+void nano_tls_guard(SEXP, SEXP);
+#else
+static inline void nano_tls_guard(SEXP url, SEXP tls) {
+  (void) url;
+  (void) tls;
+}
+#endif
+
 void nano_load_later(void);
 SEXP nano_findVarInFrame(const SEXP, const SEXP, int *);
 SEXP nano_PreserveObject(const SEXP);
@@ -600,6 +611,7 @@ SEXP rnng_test_hook(SEXP, SEXP, SEXP);
 SEXP rnng_subscribe(SEXP, SEXP, SEXP);
 SEXP rnng_suspend_interrupts(SEXP);
 SEXP rnng_tls_config(SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP rnng_tls_guard(SEXP, SEXP);
 SEXP rnng_traverse_precious(void);
 SEXP rnng_unresolved(SEXP);
 SEXP rnng_unresolved2(SEXP);

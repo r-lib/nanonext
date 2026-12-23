@@ -74,7 +74,19 @@ certificates text file). \emph{This link is not endorsed; use at your own risk.}
 }
 }
 
+\section{Builds without TLS}{
+
+
+TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+installed from source. Otherwise, nanonext is built without TLS. In that case,
+requesting TLS is always an immediate error which explains how to enable it.
+This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+any value supplied to a \code{tls} argument, \code{tls_config()} and \code{\link[=write_cert]{write_cert()}}. Use
+\code{\link[=nng_version]{nng_version()}} to check whether TLS is available.
+}
+
 \examples{
+\dontshow{if (!startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 tls <- tls_config()
 tls
 ncurl("https://postman-echo.com/get", timeout = 1000L, tls = tls)
@@ -84,5 +96,5 @@ tls_config(version = "1.3")
 
 # client TLS configuration for public internet HTTPS on Linux
 # tls <- tls_config(client = "/etc/ssl/certs/ca-certificates.crt")
-
+\dontshow{\}) # examplesIf}
 }

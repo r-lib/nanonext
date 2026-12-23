@@ -15,7 +15,7 @@ library(nanonext)
 
 ### 1. TLS Secure Connections
 
-Secure connections use NNG and Mbed TLS libraries. Enable them by:
+Secure connections use the NNG and OpenSSL libraries. Enable them by:
 
 1. Specifying a secure `tls+tcp://` or `wss://` URL
 2. Passing a TLS configuration object to the 'tls' argument of `listen()` or `dial()`
@@ -24,17 +24,21 @@ Create TLS configurations with `tls_config()`:
 - Client configuration: requires PEM-encoded CA certificate to verify server identity
 - Server configuration: requires certificate and private key
 
+TLS 1.2 and 1.3 are supported, and the highest version supported by both peers is negotiated. To require one version, use e.g. `tls_config(version = "1.3")`.
+
 Certificates may be supplied as files or character vectors. Valid X.509 certificates from Certificate Authorities are supported.
 
-The convenience function `write_cert()` generates a 4096-bit RSA key pair and self-signed X.509 certificate. The 'cn' argument must match exactly the hostname/IP address of the URL (e.g., use '127.0.0.1' throughout, or 'localhost' throughout, not mixed).
+The convenience function `write_cert()` generates a 4096-bit RSA key pair and self-signed X.509 certificate. The 'cn' argument must match exactly the hostname/IP address of the URL (e.g., use '127.0.0.1' throughout, or 'localhost' throughout, not mixed). The certificate includes 'cn' as its subject alternative name, which is required to authenticate connections to an IP address.
+
+If OpenSSL 3.5 or newer was not available when nanonext was installed from source, it is built without TLS. `nng_version()` then reports `"none (built without TLS)"`, and requesting TLS is an immediate error which explains how to enable it.
 
 
 ``` r
 cert <- write_cert(cn = "127.0.0.1")
 str(cert)
 #> List of 2
-#>  $ server: chr [1:2] "-----BEGIN CERTIFICATE-----\nMIIFOTCCAyGgAwIBAgIBATANBgkqhkiG9w0BAQsFADA0MRIwEAYDVQQDDAkxMjcu\nMC4wLjExETAPBgNV"| __truncated__ "-----BEGIN RSA PRIVATE KEY-----\nMIIJKAIBAAKCAgEA7bh7hshxv3wfY81Gkct1ffRlFB4XJj3vAH+wiM1l8Q9WAllX\nIfyEVwGdC665"| __truncated__
-#>  $ client: chr [1:2] "-----BEGIN CERTIFICATE-----\nMIIFOTCCAyGgAwIBAgIBATANBgkqhkiG9w0BAQsFADA0MRIwEAYDVQQDDAkxMjcu\nMC4wLjExETAPBgNV"| __truncated__ ""
+#>  $ server: chr [1:2] "-----BEGIN CERTIFICATE-----\nMIIFSjCCAzKgAwIBAgIBATANBgkqhkiG9w0BAQsFADA0MRIwEAYDVQQDDAkxMjcu\nMC4wLjExETAPBgNV"| __truncated__ "-----BEGIN RSA PRIVATE KEY-----\nMIIJKAIBAAKCAgEApfWJ4F86kFCAaGhTw6t7wAWm+3rVgYcz8xdrOj3qJKIqTZeh\n6/DJL5PjzkRX"| __truncated__
+#>  $ client: chr [1:2] "-----BEGIN CERTIFICATE-----\nMIIFSjCCAzKgAwIBAgIBATANBgkqhkiG9w0BAQsFADA0MRIwEAYDVQQDDAkxMjcu\nMC4wLjExETAPBgNV"| __truncated__ ""
 
 ser <- tls_config(server = cert$server)
 ser

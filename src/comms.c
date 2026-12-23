@@ -116,6 +116,8 @@ SEXP rnng_ctx_close(SEXP context) {
 
 SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
+  nano_tls_guard(url, tls);
+
   if (NANO_PTR_CHECK(socket, nano_SocketSymbol))
     Rf_error("`socket` is not a valid Socket");
 
@@ -202,6 +204,8 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 }
 
 SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
+
+  nano_tls_guard(url, tls);
 
   if (NANO_PTR_CHECK(socket, nano_SocketSymbol))
     Rf_error("`socket` is not a valid Socket");

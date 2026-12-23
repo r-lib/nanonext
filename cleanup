@@ -1,6 +1,6 @@
 #!/bin/sh
 # Remove configure's generated files and any in-tree build objects (the bundled
 # NNG sources compile in place into src/nng/...).
-rm -f src/Makevars src/Makevars.win src/nanonext.stamp src/stub.c src/*.so
+rm -f src/Makevars src/Makevars.win src/nanonext.stamp src/no_tls.h src/stub.c src/*.so
 find src -name '*.o' -delete 2>/dev/null
 exit 0

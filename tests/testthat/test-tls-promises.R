@@ -1,4 +1,5 @@
 test_that("invalid PEM inputs produce TLS configuration errors", {
+  skip_if_no_tls()
   pem <- "-----BEGIN CERTIFICATE----- -----END CERTIFICATE-----"
   file <- tempfile()
   defer(unlink(file))
@@ -9,6 +10,7 @@ test_that("invalid PEM inputs produce TLS configuration errors", {
   expect_snapshot(tls_config(server = c(pem, pem)), error = TRUE)
 })
 test_that("TLS certificates support network clients and local sockets", {
+  skip_if_no_tls()
   local_close <- function(x, env = parent.frame()) {
     force(x)
     defer(suppressWarnings(try(close(x), silent = TRUE)), env)
@@ -71,11 +73,11 @@ test_that("Aio objects integrate with promises", {
     identity,
     identity
   )))
-  expect_true(is_aio(n <- ncurl_aio("https://www.cam.ac.uk/", timeout = 3000L)))
+  expect_true(is_aio(n <- ncurl_aio("http://www.cam.ac.uk/", timeout = 3000L)))
   expect_true(promises::is.promise(promises::then(n, identity, identity)))
   expect_true(promises::is.promising(call_aio(n)))
   expect_true(promises::is.promise(promises::as.promise(call_aio(ncurl_aio(
-    "https://www.cam.ac.uk/",
+    "http://www.cam.ac.uk/",
     timeout = 3000L
   )))))
   run_event_loop(1000)

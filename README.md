@@ -75,7 +75,7 @@ close(s2)
 ### Web Toolkit
 
 One server, one port – HTTP endpoints, WebSocket connections, and
-streaming all coexist. Mbed TLS built in for HTTPS/WSS.
+streaming all coexist. HTTPS/WSS using OpenSSL.
 
 ``` r
 # Generate self-signed certificates
@@ -122,36 +122,55 @@ install.packages("nanonext", repos = "https://r-lib.r-universe.dev")
 
 ### Building from Source
 
-#### Linux / Mac / Solaris
+Requires R \>= 4.2 and a C compiler.
 
-Requires R \>= 4.2. Uses a system ‘libnng’ \>= v2.2.0 and ‘libmbedtls’
-v3.6 if present, otherwise compiles the bundled sources (libnng v2.1.0
-with later upstream fixes, libmbedtls v3.6.5) directly into the
-package - requiring only a C compiler.
+#### TLS support
 
-Recommended: Let the package compile bundled libraries for optimal
-performance:
+TLS requires OpenSSL \>= 3.5, including 4.x, with its development files.
+If this is not found, nanonext installs with a warning and without TLS.
+Everything else works as normal, but requesting TLS is an error which
+explains how to enable it. `nng_version()` shows whether TLS is
+available.
+
+| Platform | OpenSSL |
+|:---|:---|
+| Debian / Ubuntu | `libssl-dev` |
+| Fedora / RHEL / CentOS | `openssl-devel` |
+| macOS | `brew install openssl`, or the [R-macos recipe](https://mac.r-project.org/bin/) |
+| Windows | included in Rtools45 or newer |
+
+If your distribution provides only an older version, install a separate
+copy. For a non-standard location, set `PKG_CONFIG_PATH`, or specify the
+directories:
+
+``` r
+install.packages("nanonext", configure.vars = "INCLUDE_DIR=/path/include LIB_DIR=/path/lib")
+```
+
+#### NNG
+
+A system ‘libnng’ \>= v2.2.0 is used if it is compatible. Otherwise, the
+bundled sources (v2.1.0 with later upstream fixes) are compiled directly
+into the package. To always use the bundled sources:
 
 ``` r
 Sys.setenv(NANONEXT_LIBS = 1)
 install.packages("nanonext")
 ```
 
-System packages: libnng-dev / nng-devel, libmbedtls-dev /
-libmbedtls-devel. Set `INCLUDE_DIR` and `LIB_DIR` for custom locations.
-
 #### Windows
 
-Requires R \>= 4.2 (64-bit) with Rtools42 or newer. The bundled libraries
-are compiled directly by Rtools - no additional tools are needed.
+Requires 64-bit R \>= 4.2 with Rtools42 or newer. TLS requires Rtools45
+or newer. Set the environment variables `INCLUDE_DIR` and `LIB_DIR` to
+use another copy of OpenSSL.
 
 ### Links
 
 [Documentation](https://nanonext.r-lib.org/) \|
-[NNG](https://nng.nanomsg.org/) \| [Mbed
-TLS](https://www.trustedfirmware.org/projects/mbed-tls/) \| [CRAN HPC
-Task View](https://cran.r-project.org/view=HighPerformanceComputing) \|
-[CRAN Web Technologies](https://cran.r-project.org/view=WebTechnologies)
+[NNG](https://nng.nanomsg.org/) \| [OpenSSL](https://www.openssl.org/)
+\| [CRAN HPC Task
+View](https://cran.r-project.org/view=HighPerformanceComputing) \| [CRAN
+Web Technologies](https://cran.r-project.org/view=WebTechnologies)
 
 ### Acknowledgements
 

@@ -1,5 +1,8 @@
-test_that("server constructors and connections validate their inputs", {
+test_that("http_server() validates `tls`", {
+  skip_if_no_tls()
   expect_snapshot(error = TRUE, http_server("http://127.0.0.1:29995", tls = "invalid"))
+})
+test_that("server constructors and connections validate their inputs", {
   fakeserver <- `class<-`("test", "nanoServer")
   expect_snapshot(error = TRUE, close(fakeserver))
   expect_type(suppressWarnings(handler_file("/bad", "/nonexistent/file.txt")), "list")

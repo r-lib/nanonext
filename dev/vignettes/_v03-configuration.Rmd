@@ -21,7 +21,7 @@ library(nanonext)
 
 ### 1. TLS Secure Connections
 
-Secure connections use NNG and Mbed TLS libraries. Enable them by:
+Secure connections use the NNG and OpenSSL libraries. Enable them by:
 
 1. Specifying a secure `tls+tcp://` or `wss://` URL
 2. Passing a TLS configuration object to the 'tls' argument of `listen()` or `dial()`
@@ -30,9 +30,13 @@ Create TLS configurations with `tls_config()`:
 - Client configuration: requires PEM-encoded CA certificate to verify server identity
 - Server configuration: requires certificate and private key
 
+TLS 1.2 and 1.3 are supported, and the highest version supported by both peers is negotiated. To require one version, use e.g. `tls_config(version = "1.3")`.
+
 Certificates may be supplied as files or character vectors. Valid X.509 certificates from Certificate Authorities are supported.
 
-The convenience function `write_cert()` generates a 4096-bit RSA key pair and self-signed X.509 certificate. The 'cn' argument must match exactly the hostname/IP address of the URL (e.g., use '127.0.0.1' throughout, or 'localhost' throughout, not mixed).
+The convenience function `write_cert()` generates a 4096-bit RSA key pair and self-signed X.509 certificate. The 'cn' argument must match exactly the hostname/IP address of the URL (e.g., use '127.0.0.1' throughout, or 'localhost' throughout, not mixed). The certificate includes 'cn' as its subject alternative name, which is required to authenticate connections to an IP address.
+
+If OpenSSL 3.5 or newer was not available when nanonext was installed from source, it is built without TLS. `nng_version()` then reports `"none (built without TLS)"`, and requesting TLS is an immediate error which explains how to enable it.
 
 ```{r}
 #| label: tlsconfig

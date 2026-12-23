@@ -1,13 +1,14 @@
-test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
+local_dispatcher_stop <- function(x, env = parent.frame()) {
+  force(x)
+  defer(try(.dispatcher_stop(x), silent = TRUE), env)
+}
+local_daemon_reap <- function(x, env = parent.frame()) {
+  force(x)
+  defer(reap(x), env, priority = "last")
+}
+
+test_that("IPC dispatchers route, cancel, queue, and stop cleanly", {
   skip_on_cran()
-  local_dispatcher_stop <- function(x, env = parent.frame()) {
-    force(x)
-    defer(try(.dispatcher_stop(x), silent = TRUE), env)
-  }
-  local_daemon_reap <- function(x, env = parent.frame()) {
-    force(x)
-    defer(reap(x), env, priority = "last")
-  }
   local_rng_kind <- function(kind, env = parent.frame()) {
     force(kind)
     defer(do.call(RNGkind, as.list(kind)), env)
@@ -97,35 +98,6 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
   expect_true(.dispatcher_try_gate(disp2u))
   expect_null(.dispatcher_stop(disp2u))
   close(client2u)
-  disp_tls_cert <- write_cert(cn = "127.0.0.1")
-  disp_tls <- tls_config(server = disp_tls_cert$server)
-  disp_inproc_url3 <- sprintf("inproc://disp-test3-%d", Sys.getpid())
-  cvar3 <- cv()
-  client3 <- socket("req", listen = disp_inproc_url3)
-  local_reap(client3)
-  disp3 <- .dispatcher_start(
-    "tls+tcp://127.0.0.1:0",
-    disp_inproc_url3,
-    disp_tls,
-    NULL,
-    stream,
-    NULL,
-    cvar3
-  )
-  local_dispatcher_stop(disp3)
-  expect_type(disp3, "externalptr")
-  disp3_url <- attr(disp3, "url")
-  expect_type(disp3_url, "character")
-  disp_tls_client <- tls_config(client = disp_tls_cert$client)
-  daemon3 <- socket("poly", dial = disp3_url, tls = disp_tls_client)
-  local_daemon_reap(daemon3)
-  .dispatcher_wait(disp3, 1L)
-  init_data3 <- recv(daemon3, mode = "raw", block = 2000)
-  expect_type(init_data3, "raw")
-  expect_true(.dispatcher_info(disp3)[1L] >= 1L)
-  expect_null(.dispatcher_stop(disp3))
-  close(daemon3)
-  close(client3)
   q_durld <- sprintf("inproc://%s", random(8))
   q_durl <- sprintf("inproc://%s", random(8))
   q_client <- socket("req", listen = q_durld)
@@ -229,4 +201,35 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
     ),
     error = TRUE
   )
+})
+test_that("TLS dispatchers accept daemon connections", {
+  skip_on_cran()
+  skip_if_no_tls()
+  disp_tls_cert <- write_cert(cn = "127.0.0.1")
+  disp_tls <- tls_config(server = disp_tls_cert$server)
+  disp_inproc_url3 <- sprintf("inproc://%s", random(8))
+  client3 <- socket("req", listen = disp_inproc_url3)
+  local_reap(client3)
+  disp3 <- .dispatcher_start(
+    "tls+tcp://127.0.0.1:0",
+    disp_inproc_url3,
+    disp_tls,
+    NULL,
+    c(10407L, 1:6),
+    NULL
+  )
+  local_dispatcher_stop(disp3)
+  expect_type(disp3, "externalptr")
+  disp3_url <- attr(disp3, "url")
+  expect_type(disp3_url, "character")
+  disp_tls_client <- tls_config(client = disp_tls_cert$client)
+  daemon3 <- socket("poly", dial = disp3_url, tls = disp_tls_client)
+  local_daemon_reap(daemon3)
+  .dispatcher_wait(disp3, 1L)
+  init_data3 <- recv(daemon3, mode = "raw", block = 2000)
+  expect_type(init_data3, "raw")
+  expect_true(.dispatcher_info(disp3)[1L] >= 1L)
+  expect_null(.dispatcher_stop(disp3))
+  close(daemon3)
+  close(client3)
 })

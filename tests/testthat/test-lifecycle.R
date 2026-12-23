@@ -42,7 +42,7 @@ test_that("live objects of every class survive explicit finalization and GC", {
       "lis <- tcp$listener[[1L]]",
       "dia <- dial(tcp, url = opt(lis, 'url'), autostart = FALSE)",
       "st <- stream(dial = opt(lis, 'url'))",
-      "tls <- tls_config(client = write_cert(cn = '127.0.0.1')$client)",
+      if (has_tls()) "tls <- tls_config(client = write_cert(cn = '127.0.0.1')$client)",
       "srv <- http_server('http://127.0.0.1:0', list(handler('/', function(req) NULL), handler_ws('/ws', function(ws, data) NULL)))",
       "srv$start()",
       "h <- ncurl_aio(srv$url, timeout = 60000L)",

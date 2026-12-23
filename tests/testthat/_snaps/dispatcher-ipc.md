@@ -1,4 +1,4 @@
-# IPC and TLS dispatchers route, cancel, queue, and stop cleanly
+# IPC dispatchers route, cancel, queue, and stop cleanly
 
     Code
       .dispatcher_start("foobar://invalid", f_durld, NULL, NULL, stream, NULL)

@@ -31,8 +31,19 @@ if \code{cn} is an IPv4 or IPv6 address, or else a DNS name. Certificates genera
 by earlier versions do not have this, and those for an IP address must be generated
 again, as authenticated connections to that address will otherwise fail.
 }
+\section{Builds without TLS}{
+
+
+TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+installed from source. Otherwise, nanonext is built without TLS. In that case,
+requesting TLS is always an immediate error which explains how to enable it.
+This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+any value supplied to a \code{tls} argument, \code{tls_config()} and \code{\link[=write_cert]{write_cert()}}. Use
+\code{\link[=nng_version]{nng_version()}} to check whether TLS is available.
+}
+
 \examples{
-\dontshow{if (interactive()) withAutoprint(\{ # examplesIf}
+\dontshow{if (interactive() && !startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 cert <- write_cert(cn = "127.0.0.1")
 ser <- tls_config(server = cert$server)
 cli <- tls_config(client = cert$client)

@@ -89,14 +89,6 @@
 ---
 
     Code
-      nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml"))
-    Condition
-      Error in `tls_args()`:
-      ! `options$tls` does not accept: bogus.
-
----
-
-    Code
       nanonext:::launch_server(file.path(srv_yml_dir, "ctorint.yml"))
     Condition
       Error in `constructor_handlers()`:
@@ -137,22 +129,6 @@
 ---
 
     Code
-      nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml"))
-    Condition
-      Error in `tls_args()`:
-      ! `options$tls` must be a list of arguments to `tls_config()`.
-
----
-
-    Code
-      nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml"))
-    Condition
-      Error in `nanonext:::launch_server()`:
-      ! `port` must be a scalar integer between 0 and 65535.
-
----
-
-    Code
       nanonext:::launch_server(file.path(srv_yml_dir, "badport.yml"))
     Condition
       Error in `nanonext:::launch_server()`:
@@ -162,6 +138,30 @@
 
     Code
       nanonext:::launch_server(file.path(srv_yml_dir, "host.yml"))
+    Condition
+      Error in `nanonext:::launch_server()`:
+      ! `port` must be a scalar integer between 0 and 65535.
+
+# launch_server validates and serves a TLS configuration
+
+    Code
+      nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml"))
+    Condition
+      Error in `tls_args()`:
+      ! `options$tls` does not accept: bogus.
+
+---
+
+    Code
+      nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml"))
+    Condition
+      Error in `tls_args()`:
+      ! `options$tls` must be a list of arguments to `tls_config()`.
+
+---
+
+    Code
+      nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml"))
     Condition
       Error in `nanonext:::launch_server()`:
       ! `port` must be a scalar integer between 0 and 65535.
