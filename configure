@@ -25,6 +25,8 @@ NNG_COMMON_DEFS="-DNNG_STATIC_LIB -DNNG_ENABLE_STATS -DNNG_ENABLE_IPV6 -DNNG_RES
 NNG_TLS_DEFS="-DNNG_SUPP_TLS -DNNG_SUPP_TLS_PSK -DNNG_TLS_ENGINE_OPENSSL -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WSS"
 NNG_WINDOWS_DEFS="-DNNG_PLATFORM_WINDOWS -D_WIN32_WINNT=0x0600 -D_CRT_SECURE_NO_WARNINGS -D_CRT_RAND_S -DNNG_HAVE_STRNLEN=1 -DNNG_HAVE_STRCASECMP=1 -DNNG_HAVE_STRNCASECMP=1"
 NNG_WINDOWS_LIBS="-lws2_32 -lmswsock -ladvapi32 -lbcrypt -liphlpapi"
+# System libraries of a static OpenSSL.
+SSL_WINDOWS_LIBS="-lws2_32 -lgdi32 -lcrypt32 -lbcrypt -luser32 -ladvapi32"
 
 # Initialise
 PKG_CPPFLAGS=""
@@ -121,6 +123,10 @@ try_dirs() {
   for lib in "$@"; do names="$names -l$lib"; done
   $try "$label" "$inc" "${libdir:+-L$libdir}$names" && return 0
   [ -n "$libdir" ] || return 1
+  if [ "$WINDOWS" = yes ]; then
+    $try "$label" "$inc" "-L$libdir$names $SSL_WINDOWS_LIBS" && return 0
+    $try "$label" "$inc" "-L$libdir$names -lz $SSL_WINDOWS_LIBS" && return 0
+  fi
   if abs=`absolute_libs "$libdir" "$@"`; then
     $try "$label" "$inc" "$abs" && return 0
     $try "$label" "$inc" "$abs -ldl -lpthread" && return 0
@@ -222,7 +228,7 @@ find_openssl() {
     done
   fi
   if [ "$WINDOWS" = yes ]; then
-    try_openssl "default paths" "" "-lssl -lcrypto -lz -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -luser32 -ladvapi32" && return 0
+    try_openssl "default paths" "" "-lssl -lcrypto -lz $SSL_WINDOWS_LIBS" && return 0
   fi
   try_openssl "default paths" "" "-lssl -lcrypto"
 }
@@ -693,6 +699,18 @@ elif [ $compile_nng -eq 1 ]; then
 
   NNG_OBJECTS="$NNG_OBJECTS `read_lists nng_posix` $POLLER_OBJ $RAND_OBJ"
   PKG_LIBS="$SSL_LIBS $PKG_LIBS"
+fi
+
+# Hide the symbols of a static OpenSSL or libnng: they are exported otherwise.
+if [ "$CROSS" = no ] && [ "$WINDOWS" = no ]; then
+  case `uname -s` in
+    Darwin) hide_flag="-Wl,-exported_symbol,_R_init_nanonext" ;;
+    *)      hide_flag="-Wl,--exclude-libs,ALL" ;;
+  esac
+  echo 'void R_init_nanonext(void) {}' > "$PROBE_DIR/hide.c"
+  if $CC $CFLAGS $CPICFLAGS $SHLIB_LDFLAGS "$PROBE_DIR/hide.c" $LDFLAGS $hide_flag -o "$PROBE_DIR/hide.so" > /dev/null 2>&1; then
+    add_lib "$hide_flag"
+  fi
 fi
 
 # Collapse whitespace and escape a value for the sed replacements below.
