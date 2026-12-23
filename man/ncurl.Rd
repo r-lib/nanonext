@@ -25,7 +25,8 @@ downloading non-text data.}
 
 \item{follow}{[default FALSE] logical value whether to automatically follow
 redirects (not applicable for async requests). If \code{FALSE}, the redirect
-address is returned as response header 'Location'.}
+address is returned as response header 'Location'. If nanonext was built
+without TLS, following a redirect to an 'https://' address is an error.}
 
 \item{method}{(optional) the HTTP method as a character string. Defaults to
 'GET' if not specified, and could also be 'POST', 'PUT' etc.}
@@ -92,7 +93,19 @@ separated by \code{", "}. The exceptions are 'Content-Type' and 'Content-Length'
 which take the last value received.
 }
 
+\section{Builds without TLS}{
+
+
+TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+installed from source. Otherwise, nanonext is built without TLS. In that case,
+requesting TLS is always an immediate error which explains how to enable it.
+This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+any value supplied to a \code{tls} argument, \code{tls_config()} and \code{\link[=write_cert]{write_cert()}}. Use
+\code{\link[=nng_version]{nng_version()}} to check whether TLS is available.
+}
+
 \examples{
+\dontshow{if (!startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 ncurl(
   "https://postman-echo.com/get",
   response = TRUE,
@@ -114,7 +127,7 @@ ncurl(
   response = c("date", "content-type"),
   timeout = 2000L
 )
-
+\dontshow{\}) # examplesIf}
 }
 \seealso{
 \code{\link[=ncurl_aio]{ncurl_aio()}} for asynchronous http requests; \code{\link[=ncurl_session]{ncurl_session()}} for

@@ -49,6 +49,8 @@
 #'
 #' @return A nano object of class 'nanoObject'.
 #'
+#' @inheritSection tls_config Builds without TLS
+#'
 #' @examples
 #' nano <- nano("bus", listen = "inproc://nanonext")
 #' nano
@@ -89,6 +91,8 @@ nano <- function(
   tls = NULL,
   autostart = TRUE
 ) {
+  .Call(rnng_tls_guard, dial, tls)
+  .Call(rnng_tls_guard, listen, tls)
   nano <- `class<-`(new.env(hash = FALSE), "nanoObject")
   socket <- socket(protocol)
   sock2 <- NULL

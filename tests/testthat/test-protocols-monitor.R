@@ -124,8 +124,6 @@ test_that("bus, push, pull, pair, and raw socket constructors validate inputs", 
   expect_snapshot(error = TRUE, listen(bus, url = "test", fail = "wxyz"))
   expect_snapshot(error = TRUE, listen(bus, url = "test", fail = "abcde"))
   expect_snapshot(error = TRUE, subscribe(bus, "topic"))
-  expect_snapshot(error = TRUE, listen(bus, url = "tls+tcp://localhost/:0", tls = "wrong"))
-  expect_snapshot(error = TRUE, dial(bus, url = "tls+tcp://localhost/:0", tls = "wrong"))
   expect_equal(close(bus), 0L)
   expect_equal(as.integer(suppressWarnings(close(bus))), 7L)
   expect_null(stat(bus, "pipes"))
@@ -325,4 +323,11 @@ test_that("WebSocket endpoints use named headers and reject header blocks", {
   opt(lis, "ws:header:X-Named") <- "value"
   expect_snapshot(error = TRUE, opt(lis, "ws:response-headers") <- "X-Named: value\r\n")
   expect_snapshot(error = TRUE, opt(lis, "ws:request-headers"))
+})
+test_that("dial() and listen() validate `tls`", {
+  skip_if_no_tls()
+  bus <- socket("bus")
+  local_reap(bus)
+  expect_snapshot(error = TRUE, listen(bus, url = "tls+tcp://localhost/:0", tls = "wrong"))
+  expect_snapshot(error = TRUE, dial(bus, url = "tls+tcp://localhost/:0", tls = "wrong"))
 })

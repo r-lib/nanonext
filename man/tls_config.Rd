@@ -4,7 +4,13 @@
 \alias{tls_config}
 \title{Create TLS Configuration}
 \usage{
-tls_config(client = NULL, server = NULL, pass = NULL, auth = is.null(server))
+tls_config(
+  client = NULL,
+  server = NULL,
+  pass = NULL,
+  auth = is.null(server),
+  version = c("1.2", "1.3")
+)
 }
 \arguments{
 \item{client}{\strong{either} the character path to a file containing X.509
@@ -33,6 +39,11 @@ been validated. If FALSE, authentication is optional, whereby a certificate
 is validated if presented by the peer, but the session allowed to proceed
 otherwise. If neither \code{client} nor \code{server} are supplied, then no
 authentication is performed and this argument has no effect.}
+
+\item{version}{[default c("1.2", "1.3")] character TLS protocol versions to
+allow. By default, the highest version supported by both peers is
+negotiated. Specify \code{"1.2"} or \code{"1.3"} to require that exact version. TLS 1.0
+and 1.1 are not available.}
 }
 \value{
 A 'tlsConfig' object.
@@ -63,12 +74,27 @@ certificates text file). \emph{This link is not endorsed; use at your own risk.}
 }
 }
 
+\section{Builds without TLS}{
+
+
+TLS support requires OpenSSL 3.5 or newer (including 4.x) when nanonext is
+installed from source. Otherwise, nanonext is built without TLS. In that case,
+requesting TLS is always an immediate error which explains how to enable it.
+This applies to a secure URL (such as 'https://', 'wss://' or 'tls+tcp://'),
+any value supplied to a \code{tls} argument, \code{tls_config()} and \code{\link[=write_cert]{write_cert()}}. Use
+\code{\link[=nng_version]{nng_version()}} to check whether TLS is available.
+}
+
 \examples{
+\dontshow{if (!startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 tls <- tls_config()
 tls
 ncurl("https://postman-echo.com/get", timeout = 1000L, tls = tls)
 
+# require TLS 1.3
+tls_config(version = "1.3")
+
 # client TLS configuration for public internet HTTPS on Linux
 # tls <- tls_config(client = "/etc/ssl/certs/ca-certificates.crt")
-
+\dontshow{\}) # examplesIf}
 }

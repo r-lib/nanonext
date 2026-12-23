@@ -1,4 +1,5 @@
 test_that("HTTP clients, sessions, and stream constructors handle responses and errors", {
+  skip_if_no_tls()
   expect_type(ncurl("http://www.cam.ac.uk/"), "list")
   expect_type(res <- ncurl("http://www.cam.ac.uk/", follow = FALSE, response = TRUE), "list")
   if (res$status == 301L) {
@@ -129,12 +130,14 @@ test_that("HTTP clients, sessions, and stream constructors handle responses and 
     stream(dial = "wss://127.0.0.1:5555", textframes = TRUE, tls = etls)
   )
   expect_snapshot(error = TRUE, stream(dial = "wss://127.0.0.1:5555"))
+  expect_snapshot(error = TRUE, stream(dial = "wss://127.0.0.1:5555", tls = "wrong"))
+  expect_snapshot(error = TRUE, stream(listen = "errorValue3", tls = "wrong"))
+})
+test_that("stream() errors for invalid and unsupported URLs", {
   expect_snapshot(error = TRUE, stream(dial = "errorValue3"))
   expect_snapshot(error = TRUE, stream(dial = "inproc://notsup"))
-  expect_snapshot(error = TRUE, stream(dial = "wss://127.0.0.1:5555", tls = "wrong"))
   expect_snapshot(error = TRUE, stream(listen = "errorValue3"))
   expect_snapshot(error = TRUE, stream(listen = "inproc://notsup"))
-  expect_snapshot(error = TRUE, stream(listen = "errorValue3", tls = "wrong"))
   expect_snapshot(error = TRUE, stream())
 })
 test_that("version, error, timing, URL, random, and status utilities retain their contracts", {

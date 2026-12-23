@@ -47,11 +47,16 @@ tls_cancel(nni_aio *aio, void *arg, nng_err rv)
 {
 	nni_tls_conn *conn = arg;
 	nni_mtx_lock(&conn->lock);
-	if (aio == nni_list_first(&conn->recv_queue)) {
-		nni_aio_abort(&conn->bio_recv, rv);
-	} else if (aio == nni_list_first(&conn->send_queue)) {
-		nni_aio_abort(&conn->bio_send, rv);
-		nni_aio_abort(&conn->bio_recv, rv);
+	if (aio == nni_list_first(&conn->recv_queue) ||
+	    aio == nni_list_first(&conn->send_queue)) {
+		nni_mtx_lock(&conn->bio_lock);
+		tls_bio_error(conn, rv);
+		nni_mtx_unlock(&conn->bio_lock);
+		while (((aio = nni_list_first(&conn->send_queue)) != NULL) ||
+		    ((aio = nni_list_first(&conn->recv_queue)) != NULL)) {
+			nni_aio_list_remove(aio);
+			nni_aio_finish_error(aio, rv);
+		}
 	} else if (nni_aio_list_active(aio)) {
 		nni_aio_list_remove(aio);
 		nni_aio_finish_error(aio, rv);
@@ -308,6 +313,16 @@ tls_handshake(nni_tls_conn *conn)
 	return (rv);
 }
 
+static nng_err
+tls_would_block(nni_tls_conn *conn)
+{
+	nng_err rv;
+	nni_mtx_lock(&conn->bio_lock);
+	rv = conn->bio_closed ? conn->bio_err : NNG_EAGAIN;
+	nni_mtx_unlock(&conn->bio_lock);
+	return (rv);
+}
+
 static void
 tls_do_recv(nni_tls_conn *conn)
 {
@@ -336,7 +351,8 @@ tls_do_recv(nni_tls_conn *conn)
 		}
 
 		rv = nni_tls_conn_ops->recv((void *) (conn + 1), buf, &len);
-		if (rv == NNG_EAGAIN) {
+		if (rv == NNG_EAGAIN &&
+		    (rv = tls_would_block(conn)) == NNG_EAGAIN) {
 			return;
 		}
 
@@ -378,7 +394,8 @@ tls_do_send(nni_tls_conn *conn)
 		}
 
 		rv = nni_tls_conn_ops->send((void *) (conn + 1), buf, &len);
-		if (rv == NNG_EAGAIN) {
+		if (rv == NNG_EAGAIN &&
+		    (rv = tls_would_block(conn)) == NNG_EAGAIN) {
 			return;
 		}
 

@@ -286,6 +286,7 @@ test_that("streaming responses survive partial writes and use default reasons", 
 test_that("HTTPS timeouts apply while the TLS handshake is stalled", {
   skip_on_cran()
   skip_if_system_nng()
+  skip_if_no_tls()
   port <- 20000L + sample.int(20000L, 1L)
   readyfile <- gsub("\\", "/", tempfile(), fixed = TRUE)
   script <- tempfile(fileext = ".R")
@@ -312,4 +313,58 @@ test_that("HTTPS timeouts apply while the TLS handshake is stalled", {
   if (identical(as.integer(res$status), 6L)) skip("child TCP listener not reachable")
   expect_equal(as.integer(res$status), 5L)
   expect_lt(elapsed, 5)
+})
+
+test_that("HTTPS requests can be stopped at any point", {
+  skip_on_cran()
+  skip_if_system_nng()
+  skip_if_no_tls()
+  skip_if_not_installed("later")
+  # TLS 1.3 session tickets arrive after the handshake and carry no response
+  tls <- tls_config(server = c(tls_pem("leaf.crt"), tls_pem("leaf.key")), version = "1.3")
+  server <- http_server("https://127.0.0.1:0", handler("/", function(req) NULL), tls = tls)
+  local_server_test_close(server)
+  expect_equal(server$start(), 0L)
+  client <- tls_config(client = c(tls_pem("root.crt"), ""), version = "1.3")
+  for (i in seq_len(200L)) {
+    requests <- lapply(1:4, function(x) ncurl_aio(server$url, tls = client, timeout = 5000L))
+    msleep(i %% 10L)
+    lapply(requests, stop_aio)
+  }
+  expect_false(any(vapply(requests, unresolved, NA)))
+})
+
+test_that("HTTPS connections are released when the client leaves first", {
+  skip_on_cran()
+  skip_on_os("windows")
+  skip_if_system_nng()
+  skip_if_no_tls()
+  skip_if_not_installed("later")
+  tls <- tls_config(server = c(tls_pem("leaf.crt"), tls_pem("leaf.key")))
+  handled <- 0L
+  server <- http_server(
+    "https://127.0.0.1:0",
+    handler("/", function(req) {
+      handled <<- handled + 1L
+      NULL
+    }),
+    tls = tls
+  )
+  local_server_test_close(server)
+  expect_equal(server$start(), 0L)
+  client <- tls_config(client = c(tls_pem("root.crt"), ""))
+  open_files <- function() length(list.files("/dev/fd"))
+  for (i in seq_len(40L)) {
+    request <- ncurl_aio(server$url, tls = client, timeout = 5000L)
+    msleep(20L)
+    stop_aio(request)
+  }
+  msleep(200L)
+  pending <- open_files()
+  for (i in seq_len(100L)) {
+    later::run_now(0.05)
+    if (handled > 0L && open_files() <= pending - handled + 5L) break
+  }
+  expect_gt(handled, 20L)
+  expect_lte(open_files(), pending - handled + 5L)
 })

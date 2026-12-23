@@ -13,7 +13,7 @@ vignette: >
 library(nanonext)
 ```
 
-nanonext provides high-performance HTTP/WebSocket client and server capabilities built on NNG's networking stack with Mbed TLS for secure connections.
+nanonext provides high-performance HTTP/WebSocket client and server capabilities built on NNG's networking stack with OpenSSL for secure connections.
 
 ### 1. HTTP Client
 
@@ -416,7 +416,7 @@ The streaming connection object provides:
 
 ### 4. Secure Connections (TLS)
 
-All web functions support TLS for secure HTTPS/WSS connections via `tls_config()`.
+All web functions support TLS for secure HTTPS/WSS connections via `tls_config()`. This requires nanonext to be built with TLS support: check that `nng_version()` reports an OpenSSL version. Otherwise, using a secure URL or a `tls` argument is an error.
 
 #### Public Internet HTTPS
 

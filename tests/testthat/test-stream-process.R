@@ -24,7 +24,7 @@ local_stream_process_kill <- function(pidfile, env = parent.frame()) {
 }
 test_that("child process echoes over TCP and accepts a secure stream", {
   skip_on_cran()
-  cert <- write_cert(cn = "127.0.0.1")
+  cert <- if (has_tls()) write_cert(cn = "127.0.0.1")
   certfile <- tempfile()
   cat(cert$server, file = certfile, sep = "\n")
   certfile <- gsub("\\", "/", certfile, fixed = TRUE)
@@ -64,6 +64,7 @@ test_that("child process echoes over TCP and accepts a secure stream", {
     Sys.sleep(0.1)
     expect_equal(close(s), 0L)
     expect_equal(as.integer(close(s)), 7L)
+    skip_if_no_tls()
     Sys.sleep(0.3)
     tls <- tls_config(client = cert$client)
     s <- tryCatch(

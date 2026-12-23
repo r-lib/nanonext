@@ -148,6 +148,7 @@ test_that("an unreferenced started server is garbage collected", {
   invisible(gc())
 })
 test_that("secure WebSocket handlers exchange messages", {
+  skip_if_no_tls()
   skip_on_cran()
   skip_if_not_installed("later")
   wss_cert <- write_cert(cn = "127.0.0.1")

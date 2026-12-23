@@ -52,7 +52,6 @@ $(NNG)/sp/transport/inproc/inproc.o
 $(NNG)/sp/transport/ipc/ipc.o
 $(NNG)/sp/transport/socket/sockfd.o
 $(NNG)/sp/transport/tcp/tcp.o
-$(NNG)/sp/transport/tls/tls.o
 $(NNG)/sp/transport/ws/websocket.o
 $(NNG)/supplemental/http/http_chunk.o
 $(NNG)/supplemental/http/http_client.o
@@ -61,11 +60,6 @@ $(NNG)/supplemental/http/http_msg.o
 $(NNG)/supplemental/http/http_public.o
 $(NNG)/supplemental/http/http_schemes.o
 $(NNG)/supplemental/http/http_server.o
-$(NNG)/supplemental/tls/mbedtls/mbedtls.o
-$(NNG)/supplemental/tls/tls_common.o
-$(NNG)/supplemental/tls/tls_dialer.o
-$(NNG)/supplemental/tls/tls_listener.o
-$(NNG)/supplemental/tls/tls_stream.o
 $(NNG)/supplemental/websocket/base64.o
 $(NNG)/supplemental/websocket/sha1.o
 $(NNG)/supplemental/websocket/websocket.o

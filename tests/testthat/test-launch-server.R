@@ -1,31 +1,45 @@
+local_unlink <- function(path, recursive = FALSE, env = parent.frame()) {
+  force(path)
+  force(recursive)
+  defer(unlink(path, recursive = recursive), env)
+}
+kill_pid <- function(pidfile) {
+  if (!file.exists(pidfile)) {
+    return(invisible())
+  }
+  try(
+    {
+      pid <- suppressWarnings(as.integer(readLines(pidfile, warn = FALSE)))
+      if (length(pid) == 1L && !is.na(pid)) {
+        tools::pskill(pid)
+      }
+    },
+    silent = TRUE
+  )
+  invisible()
+}
+local_pid_kill <- function(pidfile, env = parent.frame()) {
+  force(pidfile)
+  defer(kill_pid(pidfile), env)
+}
+local_host_port <- function(env = parent.frame()) {
+  old_env <- setNames(Sys.getenv(c("HOST", "PORT"), unset = NA_character_), c("HOST", "PORT"))
+  defer(
+    {
+      Sys.unsetenv(c("HOST", "PORT"))
+      if (any(!is.na(old_env))) {
+        do.call(Sys.setenv, as.list(old_env[!is.na(old_env)]))
+      }
+    },
+    env
+  )
+  Sys.unsetenv(c("HOST", "PORT"))
+}
+
 test_that("launch_server validates YAML configuration and serves from child processes", {
   skip_on_cran()
   skip_if_not_installed("later")
   skip_if_not_installed("secretbase", minimum_version = "1.4.0")
-  local_unlink <- function(path, recursive = FALSE, env = parent.frame()) {
-    force(path)
-    force(recursive)
-    defer(unlink(path, recursive = recursive), env)
-  }
-  kill_pid <- function(pidfile) {
-    if (!file.exists(pidfile)) {
-      return(invisible())
-    }
-    try(
-      {
-        pid <- suppressWarnings(as.integer(readLines(pidfile, warn = FALSE)))
-        if (length(pid) == 1L && !is.na(pid)) {
-          tools::pskill(pid)
-        }
-      },
-      silent = TRUE
-    )
-    invisible()
-  }
-  local_pid_kill <- function(pidfile, env = parent.frame()) {
-    force(pidfile)
-    defer(kill_pid(pidfile), env)
-  }
   expect_snapshot(nanonext:::launch_server(1L), error = TRUE, transform = snapshot_transform)
   expect_snapshot(
     nanonext:::launch_server(c("a", "b")),
@@ -40,14 +54,7 @@ test_that("launch_server validates YAML configuration and serves from child proc
   srv_yml_dir <- tempfile()
   dir.create(srv_yml_dir)
   local_unlink(srv_yml_dir, recursive = TRUE)
-  old_env <- setNames(Sys.getenv(c("HOST", "PORT"), unset = NA_character_), c("HOST", "PORT"))
-  defer({
-    Sys.unsetenv(c("HOST", "PORT"))
-    if (any(!is.na(old_env))) {
-      do.call(Sys.setenv, as.list(old_env[!is.na(old_env)]))
-    }
-  })
-  Sys.unsetenv(c("HOST", "PORT"))
+  local_host_port()
   writeLines("engine: [nanonext", file.path(srv_yml_dir, "malformed.yml"))
   writeLines("engine: plumber2", file.path(srv_yml_dir, "engine.yml"))
   writeLines("engine: nanonext", file.path(srv_yml_dir, "noctor.yml"))
@@ -62,10 +69,6 @@ test_that("launch_server validates YAML configuration and serves from child proc
   writeLines(
     c("engine: nanonext", "constructor: server.R", "options:", "  port: notaport"),
     file.path(srv_yml_dir, "badport.yml")
-  )
-  writeLines(
-    c("engine: nanonext", "constructor: server.R", "options:", "  tls:", "    bogus: x"),
-    file.path(srv_yml_dir, "badtls.yml")
   )
   writeLines(c("engine: nanonext", "constructor: server.R"), file.path(srv_yml_dir, "host.yml"))
   writeLines(c("engine: nanonext", "constructor: 42"), file.path(srv_yml_dir, "ctorint.yml"))
@@ -82,35 +85,6 @@ test_that("launch_server validates YAML configuration and serves from child proc
   writeLines(
     c("engine: nanonext", "constructor: server.R", "options:", "  host: '[::1'"),
     file.path(srv_yml_dir, "hostparse.yml")
-  )
-  writeLines(
-    c("engine: nanonext", "constructor: server.R", "options:", "  tls: cert.pem"),
-    file.path(srv_yml_dir, "tlsstr.yml")
-  )
-  cert <- write_cert(cn = "127.0.0.1")
-  cat(cert$server, file = file.path(srv_yml_dir, "cert.pem"), sep = "\n")
-  writeLines(
-    c(
-      "engine: nanonext",
-      "constructor: server.R",
-      "options:",
-      "  host: 127.0.0.1",
-      "  port: notaport",
-      "  tls:",
-      "    server: cert.pem"
-    ),
-    file.path(srv_yml_dir, "tlsbadport.yml")
-  )
-  writeLines(
-    c(
-      "engine: nanonext",
-      "constructor: server.R",
-      "options:",
-      "  port: 27778",
-      "  tls:",
-      "    server: cert.pem"
-    ),
-    file.path(srv_yml_dir, "_server_tls.yml")
   )
   writeLines(
     c(
@@ -167,11 +141,6 @@ test_that("launch_server validates YAML configuration and serves from child proc
     transform = snapshot_transform
   )
   expect_snapshot(
-    nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml")),
-    error = TRUE,
-    transform = snapshot_transform
-  )
-  expect_snapshot(
     nanonext:::launch_server(file.path(srv_yml_dir, "ctorint.yml")),
     error = TRUE,
     transform = snapshot_transform
@@ -193,16 +162,6 @@ test_that("launch_server validates YAML configuration and serves from child proc
   )
   expect_snapshot(
     nanonext:::launch_server(file.path(srv_yml_dir, "hostparse.yml")),
-    error = TRUE,
-    transform = snapshot_transform
-  )
-  expect_snapshot(
-    nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml")),
-    error = TRUE,
-    transform = snapshot_transform
-  )
-  expect_snapshot(
-    nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml")),
     error = TRUE,
     transform = snapshot_transform
   )
@@ -264,18 +223,91 @@ test_that("launch_server validates YAML configuration and serves from child proc
     expect_equal(res$data, "data-ok")
   }
   kill_pid(pidfile)
-  tls_pidfile <- tempfile()
-  local_unlink(tls_pidfile)
+  unlink(script)
+  unlink(pidfile)
+  unlink(srv_yml_dir, recursive = TRUE)
+})
+test_that("launch_server validates and serves a TLS configuration", {
+  skip_on_cran()
+  skip_if_no_tls()
+  skip_if_not_installed("later")
+  skip_if_not_installed("secretbase", minimum_version = "1.4.0")
+  srv_yml_dir <- tempfile()
+  dir.create(srv_yml_dir)
+  local_unlink(srv_yml_dir, recursive = TRUE)
+  local_host_port()
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  tls:", "    bogus: x"),
+    file.path(srv_yml_dir, "badtls.yml")
+  )
+  writeLines(
+    c("engine: nanonext", "constructor: server.R", "options:", "  tls: cert.pem"),
+    file.path(srv_yml_dir, "tlsstr.yml")
+  )
+  cert <- write_cert(cn = "127.0.0.1")
+  cat(cert$server, file = file.path(srv_yml_dir, "cert.pem"), sep = "\n")
+  writeLines(
+    c(
+      "engine: nanonext",
+      "constructor: server.R",
+      "options:",
+      "  host: 127.0.0.1",
+      "  port: notaport",
+      "  tls:",
+      "    server: cert.pem"
+    ),
+    file.path(srv_yml_dir, "tlsbadport.yml")
+  )
+  writeLines(
+    c(
+      "engine: nanonext",
+      "constructor: server.R",
+      "options:",
+      "  port: 27778",
+      "  tls:",
+      "    server: cert.pem"
+    ),
+    file.path(srv_yml_dir, "_server_tls.yml")
+  )
+  writeLines(
+    "nanonext::handler(\"/\", function(req) list(status = 200L, body = \"launch-ok\"))",
+    file.path(srv_yml_dir, "server.R")
+  )
+  expect_snapshot(
+    nanonext:::launch_server(file.path(srv_yml_dir, "badtls.yml")),
+    error = TRUE,
+    transform = snapshot_transform
+  )
+  expect_snapshot(
+    nanonext:::launch_server(file.path(srv_yml_dir, "tlsstr.yml")),
+    error = TRUE,
+    transform = snapshot_transform
+  )
+  expect_snapshot(
+    nanonext:::launch_server(file.path(srv_yml_dir, "tlsbadport.yml")),
+    error = TRUE,
+    transform = snapshot_transform
+  )
+  Rscript <- file.path(
+    R.home("bin"),
+    if (.Platform$OS.type == "windows") {
+      "Rscript.exe"
+    } else {
+      "Rscript"
+    }
+  )
+  pidfile <- tempfile()
+  local_unlink(pidfile)
   launcher <- sprintf(
     "writeLines(as.character(Sys.getpid()), \"%s\")\nnanonext:::launch_server(\"%s\")",
-    gsub("\\", "/", tls_pidfile, fixed = TRUE),
+    gsub("\\", "/", pidfile, fixed = TRUE),
     gsub("\\", "/", file.path(srv_yml_dir, "_server_tls.yml"), fixed = TRUE)
   )
-  tls_script <- tempfile(fileext = ".R")
-  writeLines(launcher, tls_script)
-  local_unlink(tls_script)
-  system2(Rscript, tls_script, wait = FALSE, stdout = FALSE, stderr = FALSE)
-  local_pid_kill(tls_pidfile)
+  script <- tempfile(fileext = ".R")
+  writeLines(launcher, script)
+  local_unlink(script)
+  system2(Rscript, script, wait = FALSE, stdout = FALSE, stderr = FALSE)
+  local_pid_kill(pidfile)
   tls_client <- tls_config(client = cert$client)
   res <- NULL
   for (i in 1:50L) {
@@ -289,12 +321,7 @@ test_that("launch_server validates YAML configuration and serves from child proc
     expect_equal(res$status, 200L)
     expect_equal(res$data, "launch-ok")
   }
-  kill_pid(tls_pidfile)
-  unlink(tls_script)
-  unlink(tls_pidfile)
-  unlink(script)
-  unlink(pidfile)
-  unlink(srv_yml_dir, recursive = TRUE)
+  kill_pid(pidfile)
 })
 test_that("event loop drains before IPC dispatcher tests", {
   skip_if_not_installed("later")

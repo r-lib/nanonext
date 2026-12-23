@@ -33,6 +33,22 @@
 ---
 
     Code
+      stream(dial = "wss://127.0.0.1:5555", tls = "wrong")
+    Condition
+      Error in `stream()`:
+      ! `tls` is not a valid TLS Configuration
+
+---
+
+    Code
+      stream(listen = "errorValue3", tls = "wrong")
+    Condition
+      Error in `stream()`:
+      ! `tls` is not a valid TLS Configuration
+
+# stream() errors for invalid and unsupported URLs
+
+    Code
       stream(dial = "errorValue3")
     Condition
       Error in `stream()`:
@@ -49,14 +65,6 @@
 ---
 
     Code
-      stream(dial = "wss://127.0.0.1:5555", tls = "wrong")
-    Condition
-      Error in `stream()`:
-      ! `tls` is not a valid TLS Configuration
-
----
-
-    Code
       stream(listen = "errorValue3")
     Condition
       Error in `stream()`:
@@ -69,14 +77,6 @@
     Condition
       Error in `stream()`:
       ! 9 | Not supported
-
----
-
-    Code
-      stream(listen = "errorValue3", tls = "wrong")
-    Condition
-      Error in `stream()`:
-      ! `tls` is not a valid TLS Configuration
 
 ---
 

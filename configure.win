@@ -1,0 +1,2 @@
+#!/bin/sh
+NANONEXT_WINDOWS=yes exec sh ./configure

@@ -28,7 +28,8 @@
 #'   generally possible to change these once started.
 #' @param fail \[default 'warn'\] failure mode - a character value or integer
 #'   equivalent, whether to warn (1L), error (2L), or for none (3L) just return
-#'   an 'errorValue' without any corresponding warning.
+#'   an 'errorValue' without any corresponding warning. Requesting TLS is always
+#'   an error if nanonext was built without it.
 #'
 #' @return Invisibly, an integer exit code (zero on success). A new Dialer
 #'   (object of class 'nanoDialer' and 'nano') is created and bound to the
@@ -50,6 +51,8 @@
 #'
 #' Dialers/Listeners may be destroyed by [close()]. They are also closed when
 #' their associated socket is closed.
+#'
+#' @inheritSection tls_config Builds without TLS
 #'
 #' @examples
 #' socket <- socket("rep")
@@ -104,6 +107,7 @@ dial <- function(
 #'   Socket if successful.
 #'
 #' @inheritSection dial Further details
+#' @inheritSection tls_config Builds without TLS
 #'
 #' @examples
 #' socket <- socket("req")

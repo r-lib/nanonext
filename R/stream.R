@@ -41,6 +41,8 @@
 #'
 #' @return A Stream (object of class 'nanoStream' and 'nano').
 #'
+#' @inheritSection tls_config Builds without TLS
+#'
 #' @examples
 #' # Will succeed only if there is an open connection at the address:
 #' s <- tryCatch(stream(dial = "tcp://127.0.0.1:5555"), error = identity)

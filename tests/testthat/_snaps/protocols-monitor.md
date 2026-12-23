@@ -113,22 +113,6 @@
 ---
 
     Code
-      listen(bus, url = "tls+tcp://localhost/:0", tls = "wrong")
-    Condition
-      Error in `listen()`:
-      ! `tls` is not a valid TLS Configuration
-
----
-
-    Code
-      dial(bus, url = "tls+tcp://localhost/:0", tls = "wrong")
-    Condition
-      Error in `dial()`:
-      ! `tls` is not a valid TLS Configuration
-
----
-
-    Code
       socket(protocol = "newprotocol")
     Condition
       Error in `socket()`:
@@ -229,4 +213,20 @@
     Condition
       Error in `opt()`:
       ! 9 | Not supported
+
+# dial() and listen() validate `tls`
+
+    Code
+      listen(bus, url = "tls+tcp://localhost/:0", tls = "wrong")
+    Condition
+      Error in `listen()`:
+      ! `tls` is not a valid TLS Configuration
+
+---
+
+    Code
+      dial(bus, url = "tls+tcp://localhost/:0", tls = "wrong")
+    Condition
+      Error in `dial()`:
+      ! `tls` is not a valid TLS Configuration
 

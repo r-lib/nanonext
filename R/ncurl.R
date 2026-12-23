@@ -10,7 +10,8 @@
 #'   downloading non-text data.
 #' @param follow \[default FALSE\] logical value whether to automatically follow
 #'   redirects (not applicable for async requests). If `FALSE`, the redirect
-#'   address is returned as response header 'Location'.
+#'   address is returned as response header 'Location'. If nanonext was built
+#'   without TLS, following a redirect to an 'https://' address is an error.
 #' @param method (optional) the HTTP method as a character string. Defaults to
 #'   'GET' if not specified, and could also be 'POST', 'PUT' etc.
 #' @param headers (optional) a named character vector or named list specifying
@@ -62,10 +63,12 @@
 #' separated by `", "`. The exceptions are 'Content-Type' and 'Content-Length',
 #' which take the last value received.
 #'
+#' @inheritSection tls_config Builds without TLS
+#'
 #' @seealso [ncurl_aio()] for asynchronous http requests; [ncurl_session()] for
 #'   persistent connections.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' ncurl(
 #'   "https://postman-echo.com/get",
 #'   response = TRUE,
@@ -125,6 +128,7 @@ ncurl <- function(
 #'
 #' @inheritSection ncurl Public Internet HTTPS
 #' @inheritSection ncurl HTTP Limits
+#' @inheritSection tls_config Builds without TLS
 #'
 #' @section Promises:
 #'
@@ -140,7 +144,7 @@ ncurl <- function(
 #' @seealso [ncurl()] for synchronous http requests; [ncurl_session()] for
 #'   persistent connections.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' nc <- ncurl_aio(
 #'   "https://postman-echo.com/get",
 #'   response = c("date", "server"),
@@ -151,7 +155,7 @@ ncurl <- function(
 #' nc$headers
 #' nc$data
 #'
-#' @examplesIf interactive() && requireNamespace("promises", quietly = TRUE)
+#' @examplesIf interactive() && requireNamespace("promises", quietly = TRUE) && !startsWith(nng_version()[2L], "none")
 #' library(promises)
 #' p <- as.promise(nc)
 #' print(p)
@@ -202,11 +206,12 @@ ncurl_aio <- function(
 #'
 #' @inheritSection ncurl Public Internet HTTPS
 #' @inheritSection ncurl HTTP Limits
+#' @inheritSection tls_config Builds without TLS
 #'
 #' @seealso [ncurl()] for synchronous http requests; [ncurl_aio()] for
 #'   asynchronous http requests.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' s <- ncurl_session(
 #'   "https://postman-echo.com/get",
 #'   response = "date",

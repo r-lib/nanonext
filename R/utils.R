@@ -2,10 +2,11 @@
 
 #' NNG Library Version
 #'
-#' Returns the versions of the 'libnng' and 'libmbedtls' libraries used by the
-#' package.
+#' Returns the versions of the 'libnng' and TLS libraries used by the package.
 #'
-#' @return A character vector of length 2.
+#' @return A character vector of length 2: the NNG version, and the version of
+#'   OpenSSL, or `"none (built without TLS)"` if the package was built without
+#'   TLS support.
 #'
 #' @examples
 #' nng_version()
@@ -80,15 +81,10 @@ msleep <- function(time) invisible(.Call(rnng_sleep, time))
 #'
 #' Strictly not for use in statistical analysis. Non-reproducible and with
 #' unknown statistical properties. Provides an alternative source of randomness
-#' from the Mbed TLS library for purposes such as cryptographic key generation.
-#' Mbed TLS uses a block-cipher in counter mode operation, as defined in
-#' NIST SP800-90A: *Recommendation for Random Number Generation Using
-#' Deterministic Random Bit Generators*. The implementation uses AES-256 as the
-#' underlying block cipher, with a derivation function, and an entropy collector
-#' combining entropy from multiple sources including at least one strong entropy
-#' source.
+#' for purposes such as cryptographic key generation, drawn from the operating
+#' system's cryptographically secure random number generator.
 #'
-#' @param n \[default 1L\] integer random bytes to generate (from 0 to 1024),
+#' @param n \[default 1L\] integer random bytes to generate (from 1 to 1024),
 #'   coerced to integer if required. If a vector, the first element is taken.
 #' @param convert \[default TRUE\] logical `FALSE` to return a raw vector, or
 #'   `TRUE` to return the hex representation of the bytes as a character string.
@@ -161,7 +157,7 @@ parse_url <- function(url) .Call(rnng_url_parse, url)
 #'
 #' @return Logical value TRUE or FALSE.
 #'
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' nc <- call_aio(ncurl_aio("https://postman-echo.com/get", timeout = 1000L))
 #' is_aio(nc)
 #'
@@ -182,7 +178,7 @@ is_aio <- function(x) inherits(x, c("recvAio", "sendAio"))
 #'
 is_nano <- function(x) inherits(x, c("nano", "nanoObject"))
 
-#' @examples
+#' @examplesIf !startsWith(nng_version()[2L], "none")
 #' s <- ncurl_session("https://postman-echo.com/get", timeout = 1000L)
 #' is_ncurl_session(s)
 #' if (is_ncurl_session(s)) close(s)

@@ -16,8 +16,9 @@
 #   1. Compiler-warning fixes: narrowing casts, initialisations and NULL
 #      guards so the bundled sources compile cleanly under strict diagnostics
 #      and UBSAN.
-#   2. Mbed TLS 3.x API: use the mbedtls_ssl_protocol_version interface rather
-#      than the deprecated major/minor version calls.
+#   2. OpenSSL engine: send the full certificate chain, let optional
+#      authentication complete, check revocation, reject malformed CA and CRL
+#      input, and accept any supplied CA as a trust anchor.
 #   3. Diagnostic-pragma removal: CRAN does not permit #pragma GCC/clang
 #      diagnostic in compiled code.
 #   4. Diagnostics neutering: route NNG's debug abort/vprintf (flagged by R's
@@ -216,6 +217,21 @@ patch_perl supplemental/tls/tls_common.c '
 ' '
   /\t\trv = nni_lmq_get\(&conn->bio_recv_lmq, &conn->bio_recv_msg\);\n\t\tNNI_ASSERT\(rv == NNG_OK\);\n\t\t\(void\) rv;\n/
 '
+patch_perl supplemental/tls/openssl/openssl.c '
+  s/(tls_log_err\(const char \*msgid, const char \*context, )int errnum\)/$1unsigned long errnum)/;
+  s/rv = DTLSv1_handle_timeout/rv = (int) DTLSv1_handle_timeout/;
+  s/return \(psk->keylen\);/return ((unsigned int) psk->keylen);/g;
+  s/(ossl_get_password\([^{]*\{.*?)return \(len\);/$1return ((int) len);/s;
+  s/int ok = SSL_CTX_set1_groups_list\(ctx, list\);/int ok = (int) SSL_CTX_set1_groups_list(ctx, list);/;
+  s/BIO_new_mem_buf\(pem, size\)/BIO_new_mem_buf(pem, (int) size)/;
+  s/d2i_X509\(NULL, &der, size\)/d2i_X509(NULL, \&der, (long) size)/;
+' '
+  /rv = \(int\) DTLSv1_handle_timeout/ && /int ok = \(int\) SSL_CTX_set1_groups_list/ &&
+  /tls_log_err\(const char \*msgid, const char \*context, unsigned long errnum\)/ &&
+  (() = /return \(\(unsigned int\) psk->keylen\);/g) == 2 && !/return \(psk->keylen\);/ &&
+  /\tmemcpy\(passwd, cfg->pass, len\);\n\treturn \(\(int\) len\);/ &&
+  /BIO_new_mem_buf\(pem, \(int\) size\)/ && /d2i_X509\(NULL, &der, \(long\) size\)/
+'
 patch_perl supplemental/websocket/websocket.c '
   s/\bframe->head\[0\] = frame->op;/frame->head[0] = (uint8_t) frame->op;/;
   s/\bstatus = nni_http_get_status\(ws->http\);/status = (uint16_t) nni_http_get_status(ws->http);/;
@@ -232,21 +248,289 @@ patch_perl sp/protocol/pubsub0/sub.c '
 '
 
 # ---------------------------------------------------------------------------
-echo "2. Mbed TLS 3.x protocol-version API ..."
+echo "2. OpenSSL engine ..."
 
-# The legacy MBEDTLS_VERSION_MAJOR < 4 paths use the major/minor version calls
-# deprecated in 3.x; route 3.x through the mbedtls_ssl_protocol_version API,
-# keeping the 3.x RNG and debug callbacks in the config initialiser.
-patch_perl supplemental/tls/mbedtls/mbedtls.c '
-  s/#if MBEDTLS_VERSION_MAJOR < 4\n(\tint min_ver;\n\tint max_ver;\n#else\n)/#if MBEDTLS_VERSION_MAJOR < 3\n$1/;
-  s/\tcfg->min_ver = MBEDTLS_SSL_MINOR_VERSION_3;\n#ifdef MBEDTLS_SSL_PROTO_TLS1_3\n\tcfg->max_ver = MBEDTLS_SSL_MINOR_VERSION_4;\n#else\n\tcfg->max_ver = MBEDTLS_SSL_MINOR_VERSION_3;\n#endif\n\n\tmbedtls_ssl_conf_min_version\(\n\t    &cfg->cfg_ctx, MBEDTLS_SSL_MAJOR_VERSION_3, cfg->min_ver\);\n\tmbedtls_ssl_conf_max_version\(\n\t    &cfg->cfg_ctx, MBEDTLS_SSL_MAJOR_VERSION_3, cfg->max_ver\);\n/\tcfg->min_ver = MBEDTLS_SSL_VERSION_TLS1_2;\n#ifdef MBEDTLS_SSL_PROTO_TLS1_3\n\tcfg->max_ver = MBEDTLS_SSL_VERSION_TLS1_3;\n#else\n\tcfg->max_ver = MBEDTLS_SSL_VERSION_TLS1_2;\n#endif\n\n\tmbedtls_ssl_conf_min_tls_version(&cfg->cfg_ctx, cfg->min_ver);\n\tmbedtls_ssl_conf_max_tls_version(&cfg->cfg_ctx, cfg->max_ver);\n/;
-  s/#if MBEDTLS_VERSION_MAJOR < 4\n(\tif \(cfg->min_ver > MBEDTLS_SSL_MINOR_VERSION_3\) \{)/#if MBEDTLS_VERSION_MAJOR < 3\n$1/;
-  s/#if MBEDTLS_VERSION_MAJOR < 4\n(static int\nconfig_version\()/#if MBEDTLS_VERSION_MAJOR < 3\n$1/;
+# E2: present the whole chain supplied with the leaf certificate.
+patch_perl supplemental/tls/openssl/openssl.c '
+  s/(\tX509        \*cert;\n)(\tEVP_PKEY    \*key;\n)/$1\tSTACK_OF(X509) *chain;\n$2/;
+  s/(\tX509_free\(cfg->cert\);\n)(\tEVP_PKEY_free\(cfg->key\);\n\tif \(cfg->server_name)/$1\tsk_X509_pop_free(cfg->chain, X509_free);\n$2/;
+  s/(\tcfg->cert = NULL;\n)(\tEVP_PKEY_free\(cfg->key\);\n)/$1\tsk_X509_pop_free(cfg->chain, X509_free);\n\tcfg->chain = NULL;\n$2/;
+  s/SSL_CTX_use_cert_and_key\(ctx, cfg->cert, cfg->key, NULL, 1\)/SSL_CTX_use_cert_and_key(\n\t            ctx, cfg->cert, cfg->key, cfg->chain, 1)/;
+  s{static int\nossl_config_own_cert\(.*?\n\}\n}{static int
+ossl_no_password(char *passwd, int size, int rw, void *ctx)
+{
+	NNI_ARG_UNUSED(passwd);
+	NNI_ARG_UNUSED(size);
+	NNI_ARG_UNUSED(rw);
+	NNI_ARG_UNUSED(ctx);
+	return (-1);
+}
+
+static bool
+ossl_pem_at_end(void)
+{
+	unsigned long err = ERR_peek_last_error();
+	return (ERR_GET_LIB(err) == ERR_LIB_PEM &&
+	    ERR_GET_REASON(err) == PEM_R_NO_START_LINE);
+}
+
+static int
+ossl_config_own_cert(nng_tls_engine_config *cfg, const char *cert,
+    const char *key, const char *pass)
+{
+	char *dup  = NULL;
+	BIO  *crtb = NULL;
+	BIO  *keyb = NULL;
+	X509 *xc   = NULL;
+	X509 *extra;
+	STACK_OF(X509) *chain = NULL;
+	EVP_PKEY *pkey        = NULL;
+	int       rv          = NNG_ENOMEM;
+
+	if (pass != NULL && (dup = nng_strdup(pass)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if (cfg->pass != NULL) {
+		nng_strfree(cfg->pass);
+	}
+	cfg->pass = dup;
+
+	ERR_clear_error();
+	if ((crtb = BIO_new_mem_buf(cert, -1)) == NULL ||
+	    (keyb = BIO_new_mem_buf(key, -1)) == NULL ||
+	    (chain = sk_X509_new_null()) == NULL) {
+		goto fail;
+	}
+
+	rv = NNG_ECRYPTO;
+	if ((xc = PEM_read_bio_X509(crtb, NULL, ossl_no_password, NULL)) ==
+	    NULL) {
+		goto fail;
+	}
+	while ((extra = PEM_read_bio_X509(
+	            crtb, NULL, ossl_no_password, NULL)) != NULL) {
+		if (sk_X509_push(chain, extra) <= 0) {
+			X509_free(extra);
+			rv = NNG_ENOMEM;
+			goto fail;
+		}
+	}
+	if (!ossl_pem_at_end()) {
+		goto fail;
+	}
+	ERR_clear_error();
+
+	if ((pkey = PEM_read_bio_PrivateKey(
+	         keyb, NULL, ossl_get_password, cfg)) == NULL ||
+	    X509_check_private_key(xc, pkey) != 1) {
+		goto fail;
+	}
+
+	X509_free(cfg->cert);
+	sk_X509_pop_free(cfg->chain, X509_free);
+	EVP_PKEY_free(cfg->key);
+	cfg->cert  = xc;
+	cfg->chain = chain;
+	cfg->key   = pkey;
+	BIO_free(crtb);
+	BIO_free(keyb);
+	return (NNG_OK);
+
+fail:
+	tls_log_err("NNG-TLS-KEY", "Failed to load own certificate or key",
+	    ERR_peek_last_error());
+	ERR_clear_error();
+	BIO_free(crtb);
+	BIO_free(keyb);
+	X509_free(xc);
+	sk_X509_pop_free(chain, X509_free);
+	EVP_PKEY_free(pkey);
+	return (rv);
+}
+}s unless /ossl_pem_at_end/;
 ' '
-  /#if MBEDTLS_VERSION_MAJOR < 3\n\tint min_ver;/ &&
-  /#if MBEDTLS_VERSION_MAJOR < 3\n\tif \(cfg->min_ver > MBEDTLS_SSL_MINOR_VERSION_3\)/ &&
-  /#if MBEDTLS_VERSION_MAJOR < 3\nstatic int\nconfig_version\(/ &&
-  /#if MBEDTLS_VERSION_MAJOR < 4\n\tcfg->min_ver = MBEDTLS_SSL_VERSION_TLS1_2;\n#ifdef MBEDTLS_SSL_PROTO_TLS1_3\n\tcfg->max_ver = MBEDTLS_SSL_VERSION_TLS1_3;\n#else\n\tcfg->max_ver = MBEDTLS_SSL_VERSION_TLS1_2;\n#endif\n\n\tmbedtls_ssl_conf_min_tls_version\(&cfg->cfg_ctx, cfg->min_ver\);\n\tmbedtls_ssl_conf_max_tls_version\(&cfg->cfg_ctx, cfg->max_ver\);\n\n\tmbedtls_ssl_conf_rng\(&cfg->cfg_ctx, tls_random, cfg\);\n\tmbedtls_ssl_conf_dbg\(&cfg->cfg_ctx, tls_dbg, cfg\);\n/
+  /\tSTACK_OF\(X509\) \*chain;\n\tEVP_PKEY    \*key;/ &&
+  (() = /sk_X509_pop_free\(cfg->chain, X509_free\);/g) == 3 &&
+  /\tsk_X509_pop_free\(cfg->chain, X509_free\);\n\tcfg->chain = NULL;/ &&
+  /SSL_CTX_use_cert_and_key\(\n\t            ctx, cfg->cert, cfg->key, cfg->chain, 1\) !=/ &&
+  /\tif \(!ossl_pem_at_end\(\)\) \{\n\t\tgoto fail;/ &&
+  /\tcfg->chain = chain;/
+'
+
+# E3, E4: optional mode completes the handshake and keeps the verification
+# result. A CRL is only required of issuers that a supplied CRL names.
+patch_perl supplemental/tls/openssl/openssl.c '
+  s/(\tnni_aio      timer;\n)(\};\n)/$1\tint          verify_err;\n$2/;
+  s/SSL_get_peer_certificate\(ec->ssl\) != NULL/SSL_get0_peer_certificate(ec->ssl) != NULL/;
+  s/SSL_CTX_set_verify\(ctx, auth, NULL\);/SSL_CTX_set_verify(ctx, auth, ossl_verify_cb);/;
+  s{(static int\nossl_config_prepare\()}{static bool
+ossl_crl_uncovered(X509_STORE_CTX *sctx)
+{
+	X509 *cert = X509_STORE_CTX_get_current_cert(sctx);
+	STACK_OF(X509_CRL) *crls;
+	bool uncovered;
+
+	if (cert == NULL) {
+		return (false);
+	}
+	crls = X509_STORE_CTX_get1_crls(sctx, X509_get_issuer_name(cert));
+	uncovered = sk_X509_CRL_num(crls) <= 0;
+	sk_X509_CRL_pop_free(crls, X509_CRL_free);
+	return (uncovered);
+}
+
+static int
+ossl_verify_cb(int ok, X509_STORE_CTX *sctx)
+{
+	SSL *ssl = X509_STORE_CTX_get_ex_data(
+	    sctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+	nng_tls_engine_conn *ec = SSL_get_app_data(ssl);
+
+	if (ok) {
+		return (1);
+	}
+	if (X509_STORE_CTX_get_error(sctx) == X509_V_ERR_UNABLE_TO_GET_CRL &&
+	    ossl_crl_uncovered(sctx)) {
+		X509_STORE_CTX_set_error(sctx, ec->verify_err);
+		return (1);
+	}
+	if (ec->auth_mode == NNG_TLS_AUTH_MODE_OPTIONAL) {
+		ec->verify_err = X509_STORE_CTX_get_error(sctx);
+		return (1);
+	}
+	return (0);
+}
+
+$1} unless /ossl_verify_cb\(int ok/;
+' '
+  /\tint          verify_err;\n\};/ &&
+  /SSL_get_verify_result\(ec->ssl\) == X509_V_OK &&\n\t\t    SSL_get0_peer_certificate\(ec->ssl\) != NULL/ &&
+  /SSL_CTX_set_verify\(ctx, auth, ossl_verify_cb\);/ &&
+  /== X509_V_ERR_UNABLE_TO_GET_CRL &&\n\t    ossl_crl_uncovered\(sctx\)\) \{\n\t\tX509_STORE_CTX_set_error\(sctx, ec->verify_err\);\n\t\treturn \(1\);/ &&
+  /== NNG_TLS_AUTH_MODE_OPTIONAL\) \{\n\t\tec->verify_err = X509_STORE_CTX_get_error\(sctx\);\n\t\treturn \(1\);\n\t\}\n\treturn \(0\);/
+'
+
+# E4, E5, E6: load every CRL and check revocation, reject malformed input, and
+# accept a trust anchor that is not self-signed.
+patch_perl supplemental/tls/openssl/openssl.c '
+  s{static int\nossl_config_ca_chain\(.*?\n\}\n(.*?)(static int\nossl_config_own_cert\(.*?\n\}\n)}{$1static int
+ossl_load_certs(X509_STORE *store, const char *pem)
+{
+	BIO  *bio;
+	X509 *cert;
+	int   count = 0;
+	int   ok    = 1;
+
+	if ((bio = BIO_new_mem_buf(pem, -1)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	ERR_clear_error();
+	while (ok &&
+	    (cert = PEM_read_bio_X509(bio, NULL, ossl_no_password, NULL)) !=
+	        NULL) {
+		ok = X509_STORE_add_cert(store, cert);
+		X509_free(cert);
+		count++;
+	}
+	ok = ok && count > 0 && ossl_pem_at_end();
+	BIO_free(bio);
+	return (ok ? NNG_OK : NNG_ECRYPTO);
+}
+
+static int
+ossl_load_crls(X509_STORE *store, const char *pem)
+{
+	BIO      *bio;
+	X509_CRL *crl;
+	int       count = 0;
+	int       ok    = 1;
+
+	if ((bio = BIO_new_mem_buf(pem, -1)) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	ERR_clear_error();
+	while (ok &&
+	    (crl = PEM_read_bio_X509_CRL(
+	         bio, NULL, ossl_no_password, NULL)) != NULL) {
+		ok = X509_STORE_add_crl(store, crl);
+		X509_CRL_free(crl);
+		count++;
+	}
+	ok = ok && count > 0 && ossl_pem_at_end() &&
+	    X509_STORE_set_flags(
+	        store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
+	BIO_free(bio);
+	return (ok ? NNG_OK : NNG_ECRYPTO);
+}
+
+static int
+ossl_config_ca_chain(
+    nng_tls_engine_config *cfg, const char *certs, const char *crl)
+{
+	X509_STORE *store;
+	int         rv;
+
+	if ((store = X509_STORE_new()) == NULL) {
+		return (NNG_ENOMEM);
+	}
+	if (!X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN)) {
+		X509_STORE_free(store);
+		return (NNG_ENOMEM);
+	}
+	if ((rv = ossl_load_certs(store, certs)) != NNG_OK ||
+	    (crl != NULL && (rv = ossl_load_crls(store, crl)) != NNG_OK)) {
+		tls_log_err("NNG-TLS-CA-FAIL",
+		    "Failed to load CA certificates or CRLs",
+		    ERR_peek_last_error());
+		ERR_clear_error();
+		X509_STORE_free(store);
+		return (rv);
+	}
+	ERR_clear_error();
+	X509_STORE_free(cfg->ca);
+	cfg->ca = store;
+	return (NNG_OK);
+}
+
+$2}s unless /ossl_load_certs/;
+' '
+  /X509_STORE_set_flags\(\n\t        store, X509_V_FLAG_CRL_CHECK \| X509_V_FLAG_CRL_CHECK_ALL\);/ &&
+  (() = /ok = ok && count > 0 && ossl_pem_at_end\(\)/g) == 2 &&
+  /X509_STORE_set_flags\(store, X509_V_FLAG_PARTIAL_CHAIN\)/ &&
+  /ossl_load_certs\(store, certs\)\) != NNG_OK \|\|\n\t    \(crl != NULL && \(rv = ossl_load_crls\(store, crl\)\) != NNG_OK\)/ &&
+  (() = /\nossl_config_ca_chain\(/g) == 1
+'
+
+# SSL_set1_host() is deprecated in OpenSSL 4.0, ASN1_STRING_length() in 4.1.
+patch_perl supplemental/tls/openssl/openssl.c '
+  s/\(!SSL_set1_host\(ec->ssl, cfg->server_name\)\)/(!ossl_set_peer_name(ec->ssl, cfg->server_name))/;
+  s{(static int\nossl_conn_init\()}{static int
+ossl_set_peer_name(SSL *ssl, const char *name)
+{
+#if OPENSSL_VERSION_MAJOR >= 4
+	return (SSL_set1_ipaddr(ssl, name) || SSL_set1_dnsname(ssl, name));
+#else
+	return (SSL_set1_host(ssl, name));
+#endif
+}
+
+$1} unless /ossl_set_peer_name\(SSL/;
+  s/\bASN1_STRING_length\(san->/ossl_asn1_length(san->/g;
+  s{(static nng_err\nossl_cert_next_alt\()}{static int
+ossl_asn1_length(const ASN1_STRING *as)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+	return ((int) ASN1_STRING_get_length(as));
+#else
+	return (ASN1_STRING_length(as));
+#endif
+}
+
+$1} unless /ossl_asn1_length\(const/;
+' '
+  /\(!ossl_set_peer_name\(ec->ssl, cfg->server_name\)\)/ &&
+  /#if OPENSSL_VERSION_MAJOR >= 4\n\treturn \(SSL_set1_ipaddr\(ssl, name\) \|\| SSL_set1_dnsname\(ssl, name\)\);\n#else\n\treturn \(SSL_set1_host\(ssl, name\)\);\n#endif/ &&
+  (() = /ossl_asn1_length\(san->/g) == 3 && (() = /\bASN1_STRING_length\(/g) == 1
 '
 
 # ---------------------------------------------------------------------------
@@ -355,16 +639,49 @@ patch_perl supplemental/http/http_client.c '
 '
 
 # ---------------------------------------------------------------------------
-echo "7. TLS send cancellation ..."
+echo "7. TLS cancellation ..."
 
-# A cancelled head-of-queue aio is connection-fatal upstream: its transport
-# aio is aborted and the error fails every queued aio. During the handshake the
-# send waits on the transport receive with the transport send idle, where the
-# abort is a no-op, so the cancellation never takes effect.
+# Cancelling the head-of-queue aio is connection-fatal upstream, but only takes
+# effect once an abort of the transport aio does. That abort is lost when the
+# transport aio is idle (a send during the handshake waits on the receive), or
+# has completed with its callback still to run. If the callback then finds no
+# application data, e.g. a TLS 1.3 session ticket, the cancelled aio never
+# completes. Fail the connection and its queued aios directly instead.
 patch_perl supplemental/tls/tls_common.c '
-  s/(\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n)(?!\t\tnni_aio_abort\(&conn->bio_recv, rv\);)/$1\t\tnni_aio_abort(&conn->bio_recv, rv);\n/;
+  s~(\ntls_cancel\(nni_aio \*aio, void \*arg, nng_err rv\)\n)\{.*?\n\}\n~$1\{
+	nni_tls_conn *conn = arg;
+	nni_mtx_lock(&conn->lock);
+	if (aio == nni_list_first(&conn->recv_queue) ||
+	    aio == nni_list_first(&conn->send_queue)) {
+		nni_mtx_lock(&conn->bio_lock);
+		tls_bio_error(conn, rv);
+		nni_mtx_unlock(&conn->bio_lock);
+		while (((aio = nni_list_first(&conn->send_queue)) != NULL) ||
+		    ((aio = nni_list_first(&conn->recv_queue)) != NULL)) {
+			nni_aio_list_remove(aio);
+			nni_aio_finish_error(aio, rv);
+		}
+	} else if (nni_aio_list_active(aio)) {
+		nni_aio_list_remove(aio);
+		nni_aio_finish_error(aio, rv);
+	}
+	nni_mtx_unlock(&conn->lock);
+\}
+~s;
 ' '
-  /\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n\t\tnni_aio_abort\(&conn->bio_recv, rv\);\n\t\} else if \(nni_aio_list_active\(aio\)\) \{/
+  /\ntls_cancel\(nni_aio \*aio, void \*arg, nng_err rv\)\n\{[^}]*tls_bio_error\(conn, rv\);\n\t\tnni_mtx_unlock\(&conn->bio_lock\);\n\t\twhile/ &&
+  (() = /\btls_cancel\(/g) == 1 && /\ntls_bio_error\(nni_tls_conn \*conn, nng_err rv\)\n\{\n\tif \(!conn->bio_closed\) \{\n\t\tconn->bio_closed = true;/
+'
+
+# Likewise, an operation started after the transport has failed (e.g. reading the
+# next request once the peer has gone) would wait for an event that never comes,
+# leaking the connection. Report the transport error instead of waiting.
+patch_perl supplemental/tls/tls_common.c '
+  s~(\nstatic void\ntls_do_recv\(nni_tls_conn \*conn\)\n\{\n)~\nstatic nng_err\ntls_would_block(nni_tls_conn *conn)\n{\n\tnng_err rv;\n\tnni_mtx_lock(&conn->bio_lock);\n\trv = conn->bio_closed ? conn->bio_err : NNG_EAGAIN;\n\tnni_mtx_unlock(&conn->bio_lock);\n\treturn (rv);\n}\n$1~ unless /\ntls_would_block\(/;
+  s~(rv = nni_tls_conn_ops->(?:recv|send)\(\(void \*\) \(conn \+ 1\), buf, &len\);\n\t\tif \(rv == NNG_EAGAIN)\) \{~$1 &&\n\t\t    (rv = tls_would_block(conn)) == NNG_EAGAIN) {~g;
+' '
+  /\ntls_would_block\(nni_tls_conn \*conn\)\n\{/ &&
+  (() = /if \(rv == NNG_EAGAIN &&\n\t\t    \(rv = tls_would_block\(conn\)\) == NNG_EAGAIN\) \{\n\t\t\treturn;/g) == 2
 '
 
 # ---------------------------------------------------------------------------

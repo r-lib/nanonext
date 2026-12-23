@@ -33,9 +33,10 @@ Is the object an ncurlSession (object of class 'ncurlSession').
 Is the object a Condition Variable (object of class 'conditionVariable').
 }
 \examples{
+\dontshow{if (!startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 nc <- call_aio(ncurl_aio("https://postman-echo.com/get", timeout = 1000L))
 is_aio(nc)
-
+\dontshow{\}) # examplesIf}
 s <- socket()
 is_nano(s)
 n <- nano()
@@ -43,8 +44,9 @@ is_nano(n)
 close(s)
 n$close()
 
+\dontshow{if (!startsWith(nng_version()[2L], "none")) withAutoprint(\{ # examplesIf}
 s <- ncurl_session("https://postman-echo.com/get", timeout = 1000L)
 is_ncurl_session(s)
 if (is_ncurl_session(s)) close(s)
-
+\dontshow{\}) # examplesIf}
 }

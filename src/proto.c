@@ -28,6 +28,9 @@ static void stream_finalizer(SEXP xptr) {
 
 SEXP rnng_protocol_open(SEXP protocol, SEXP dial, SEXP listen, SEXP tls, SEXP autostart, SEXP raw) {
 
+  nano_tls_guard(dial, tls);
+  nano_tls_guard(listen, tls);
+
   const char *pro = CHAR(STRING_ELT(protocol, 0));
   const int rw = NANO_INTEGER(raw);
   size_t slen = strlen(pro);
@@ -404,6 +407,8 @@ static SEXP nano_stream_listen(SEXP url, SEXP textframes, SEXP tls, SEXP buffer)
 }
 
 SEXP rnng_stream_open(SEXP dial, SEXP listen, SEXP textframes, SEXP headers, SEXP tls, SEXP buffer) {
+
+  nano_tls_guard(dial != R_NilValue ? dial : listen, tls);
 
   if (dial != R_NilValue) {
     return nano_stream_dial(dial, textframes, headers, tls, buffer);

@@ -1,20 +1,41 @@
 #!/bin/sh
 
-# nanonext configure (POSIX / macOS / Emscripten).
+# nanonext configure (POSIX / macOS / Emscripten, and Windows through
+# configure.win / configure.ucrt).
 #
-# Uses a system 'libnng' >= 2.2.0 and 'libmbedtls' 3.6.x when present; otherwise
-# compiles the bundled sources directly into nanonext.so via the explicit
-# per-object rules in src/Makevars.in -- no cmake, no static archives, no
-# install step. The only genuinely platform-specific work is replicating NNG's
-# POSIX feature probes (ported below from its CMake checks), used to set the
-# NNG_HAVE_* macros and to select the poller / random-source variant.
+# TLS requires a system OpenSSL >= 3.5; without one nanonext is built without
+# TLS. A system 'libnng' >= 2.2.0 is used when tools/nng_probe.c accepts it;
+# otherwise the bundled sources are compiled directly into nanonext.so via the
+# explicit per-object rules in src/Makevars.in -- no cmake, no static archives,
+# no install step. For the bundled build this replicates NNG's POSIX feature
+# probes (ported below from its CMake checks), used to set the NNG_HAVE_* macros
+# and to select the poller / random-source variant.
+#
+# Environment variables:
+#   INCLUDE_DIR, LIB_DIR  location of OpenSSL and/or libnng, tried first
+#   PKG_CONFIG_PATH       searched for openssl.pc and nng.pc
+#   NANONEXT_LIBS         if set, always compile the bundled NNG
+#   NANONEXT_NO_TLS       if set, build without TLS
+
+# Fixed NNG option sets: all protocols and transports on, stats on.
+# tools/update_nng.sh --verify checks these against upstream's cmake build.
+# NNG_HAVE_UNIX_SOCKETS is not set for Windows here: tools/patch_nng.sh defines
+# it in core/defs.h when the toolchain has <afunix.h>.
+NNG_COMMON_DEFS="-DNNG_STATIC_LIB -DNNG_ENABLE_STATS -DNNG_ENABLE_IPV6 -DNNG_RESOLV_CONCURRENCY=4 -DNNG_SUPP_HTTP -DNNG_TRANSPORT_INPROC -DNNG_TRANSPORT_IPC -DNNG_TRANSPORT_TCP -DNNG_TRANSPORT_WS -DNNG_TRANSPORT_FDC"
+NNG_TLS_DEFS="-DNNG_SUPP_TLS -DNNG_SUPP_TLS_PSK -DNNG_TLS_ENGINE_OPENSSL -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WSS"
+NNG_WINDOWS_DEFS="-DNNG_PLATFORM_WINDOWS -D_WIN32_WINNT=0x0600 -D_CRT_SECURE_NO_WARNINGS -D_CRT_RAND_S -DNNG_HAVE_STRNLEN=1 -DNNG_HAVE_STRCASECMP=1 -DNNG_HAVE_STRNCASECMP=1"
+NNG_WINDOWS_LIBS="-lws2_32 -lmswsock -ladvapi32 -lbcrypt -liphlpapi"
+# System libraries of a static OpenSSL.
+SSL_WINDOWS_LIBS="-lws2_32 -lgdi32 -lcrypt32 -lbcrypt -luser32 -ladvapi32"
 
 # Initialise
 PKG_CPPFLAGS=""
 PKG_LIBS=""
 NNG_DEFS=""
 NNG_OBJECTS=""
-MBEDTLS_OBJECTS=""
+WINDOWS="${NANONEXT_WINDOWS:-no}"
+MAKEVARS=src/Makevars
+[ "$WINDOWS" = no ] || MAKEVARS=src/Makevars.win
 
 # Append a link flag to PKG_LIBS, deduplicated.
 add_lib() {
@@ -27,8 +48,12 @@ add_lib() {
 # Append -D<macro> to the NNG define set.
 add_def() { NNG_DEFS="$NNG_DEFS -D$1"; }
 
-# Read a tools/*.list source list, stripping comment and blank lines.
-read_list() { grep -v '^#' "$1" | grep -v '^[[:space:]]*$'; }
+# Print the objects in the named tools/*.list files on one line.
+read_lists() {
+  for list in "$@"; do
+    grep -v '^#' "tools/$list.list" | grep -v '^[[:space:]]*$'
+  done | tr '\n' ' '
+}
 
 # Emit a non-functional stub library source (used by the unsupported-platform
 # fallback below). Every native routine registered in src/init.c is re-registered
@@ -72,30 +97,227 @@ void attribute_visible R_init_nanonext(DllInfo *dll) {
 EOF
 }
 
-# Helper function: find library paths
-# Usage: find_lib_paths <lib_name> <default_libs>
-# Sets: LIB_CFLAGS, LIB_LIBS
-find_lib_paths() {
-  lib_name=$1
-  default_libs=$2
-  LIB_CFLAGS=""
-  LIB_LIBS="$default_libs"
+# --- System library discovery ------------------------------------------------
 
-  if [ "$INCLUDE_DIR" ] || [ "$LIB_DIR" ]; then
-    LIB_CFLAGS="-I$INCLUDE_DIR"
-    LIB_LIBS="-L$LIB_DIR $LIB_LIBS"
-    echo "Found INCLUDE_DIR $INCLUDE_DIR"
-    echo "Found LIB_DIR $LIB_DIR"
-  elif [ -d "/usr/local/include/$lib_name" ]; then
-    LIB_CFLAGS="-I/usr/local/include"
-    LIB_LIBS="-L/usr/local/lib $LIB_LIBS"
-  elif [ -d "/usr/include/$lib_name" ]; then
-    LIB_CFLAGS="-I/usr/include"
-    LIB_LIBS="-L/usr/lib $LIB_LIBS"
-  elif [ -d "/usr/local/opt/$lib_name" ]; then
-    LIB_CFLAGS="-I/usr/local/opt/$lib_name/include"
-    LIB_LIBS="-L/usr/local/opt/$lib_name/lib $LIB_LIBS"
+# Print absolute paths to the named libraries in directory $1, all shared or all
+# static. R links with LDFLAGS before PKG_LIBS, so its -L can otherwise shadow
+# the directory of the selected library.
+absolute_libs() {
+  dir=$1; shift
+  for ext in dylib so a; do
+    paths=""
+    for lib in "$@"; do
+      [ -f "$dir/lib$lib.$ext" ] || { paths=""; break; }
+      paths="$paths $dir/lib$lib.$ext"
+    done
+    [ -z "$paths" ] || { echo "$paths"; return 0; }
+  done
+  return 1
+}
+
+# Try an include and a library directory (either may be empty) for the named
+# libraries: try_dirs FUNCTION LABEL INCLUDE_DIR LIB_DIR LIB...
+try_dirs() {
+  try=$1; label=$2; inc=${3:+-I$3}; libdir=$4; shift 4
+  names=""
+  for lib in "$@"; do names="$names -l$lib"; done
+  $try "$label" "$inc" "${libdir:+-L$libdir}$names" && return 0
+  [ -n "$libdir" ] || return 1
+  if [ "$WINDOWS" = yes ]; then
+    $try "$label" "$inc" "-L$libdir$names $SSL_WINDOWS_LIBS" && return 0
+    $try "$label" "$inc" "-L$libdir$names -lz $SSL_WINDOWS_LIBS" && return 0
   fi
+  if abs=`absolute_libs "$libdir" "$@"`; then
+    $try "$label" "$inc" "$abs" && return 0
+    $try "$label" "$inc" "$abs -ldl -lpthread" && return 0
+  fi
+  [ "$ELF" = yes ] && $try "$label" "$inc" "-L$libdir -Wl,-rpath,$libdir$names"
+}
+
+pkg_config() { $PKG_CONFIG "$@" 2> /dev/null | tr -d '\r'; }
+
+# Try a pkg-config module: try_pkg_config FUNCTION MODULE LIB...
+try_pkg_config() {
+  try=$1; module=$2; shift 2
+  $PKG_CONFIG --exists "$module" > /dev/null 2>&1 || return 1
+  inc=`pkg_config --cflags "$module"`
+  static=`pkg_config --static --libs "$module"`
+  $try pkg-config "$inc" "`pkg_config --libs "$module"`" && return 0
+  $try pkg-config "$inc" "$static" && return 0
+  libdir=`pkg_config --variable=libdir "$module"`
+  [ -n "$libdir" ] || libdir=`pkg_config --libs-only-L "$module" | sed 's/^-L//; s/ .*//'`
+  [ -n "$libdir" ] || return 1
+  if abs=`absolute_libs "$libdir" "$@"`; then
+    $try pkg-config "$inc" "$abs" && return 0
+    deps=" $static "
+    for lib in "$@"; do deps=`printf '%s\n' "$deps" | sed "s/ -l$lib / /g"`; done
+    $try pkg-config "$inc" "$abs $deps" && return 0
+  fi
+  [ "$ELF" = yes ] && $try pkg-config "$inc" "-Wl,-rpath,$libdir $static"
+}
+
+# Print the OpenSSL version of the headers found with the given flags.
+openssl_header_version() {
+  printf '#include <openssl/opensslv.h>\nnano_version OPENSSL_VERSION_TEXT\n' > "$PROBE_DIR/version.c"
+  $CC $1 $CPPFLAGS $CFLAGS -E "$PROBE_DIR/version.c" 2> /dev/null |
+    grep -v '^#' | tr '\n' ' ' |
+    sed -n 's/.*nano_version *"OpenSSL \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'
+}
+
+# Record why a candidate SDK was rejected, keeping the reason of the candidate
+# that came closest. The codes are passed to C as the value of NANONEXT_NO_TLS.
+SSL_REASON=1
+SSL_REASON_VERSION=""
+SSL_REASON_LABEL=""
+reject_openssl() {
+  if [ "$1" -gt "$SSL_REASON" ]; then
+    SSL_REASON=$1; SSL_REASON_VERSION=$2; SSL_REASON_LABEL=$3
+  fi
+}
+
+# Test one candidate as a matched header/library pair: headers, compile, link,
+# and run. On success sets SSL_CFLAGS, SSL_LIBS, SSL_VERSION and SSL_RUNTIME.
+try_openssl() {
+  version=`openssl_header_version "$2"`
+  runtime=""
+  case "$version" in
+    '') return 1 ;;
+    [0-2].*|3.[0-4].*) reject_openssl 2 "$version" "$1"; return 1 ;;
+  esac
+  cat > "$PROBE_DIR/openssl.c" <<'EOF'
+#include <stdio.h>
+#include <openssl/crypto.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+int nano_probe(void) {
+  unsigned long hdr = OPENSSL_VERSION_NUMBER >> 20, lib = OpenSSL_version_num() >> 20;
+  SSL_CTX *ctx;
+  if (lib < 0x305 || lib >> 8 != hdr >> 8 || lib < hdr) return 1;
+  if ((ctx = SSL_CTX_new(TLS_method())) == NULL) return 2;
+  SSL_CTX_free(ctx);
+  puts(OpenSSL_version(OPENSSL_VERSION));
+  return 0;
+}
+int main(void) { return nano_probe(); }
+EOF
+  if ! $CC $2 $CPPFLAGS $CFLAGS $CPICFLAGS -c "$PROBE_DIR/openssl.c" -o "$PROBE_DIR/openssl.o" > /dev/null 2>&1; then
+    reject_openssl 3 "$version" "$1"; return 1
+  fi
+  if ! $CC $CFLAGS "$PROBE_DIR/openssl.o" $LDFLAGS $3 -o "$PROBE_DIR/openssl" > /dev/null 2>&1; then
+    reject_openssl 4 "$version" "$1"; return 1
+  fi
+  if [ "$ELF" = yes ] &&
+     ! $CC $CFLAGS $SHLIB_LDFLAGS "$PROBE_DIR/openssl.o" $LDFLAGS $3 -o "$PROBE_DIR/openssl.so" > /dev/null 2>&1; then
+    reject_openssl 4 "$version" "$1"; return 1
+  fi
+  if [ "$CROSS" = no ] && ! runtime=`"$PROBE_DIR/openssl" 2> /dev/null`; then
+    reject_openssl 5 "$version" "$1"; return 1
+  fi
+  SSL_LABEL=$1; SSL_CFLAGS=$2; SSL_LIBS=$3; SSL_VERSION=$version; SSL_RUNTIME=$runtime
+}
+
+find_openssl() {
+  if [ -n "$INCLUDE_DIR$LIB_DIR" ]; then
+    try_dirs try_openssl "INCLUDE_DIR / LIB_DIR" "$INCLUDE_DIR" "$LIB_DIR" ssl crypto && return 0
+  fi
+  try_pkg_config try_openssl openssl ssl crypto && return 0
+  if [ "$CROSS" = no ] && [ "`uname -s`" = Darwin ]; then
+    for prefix in /opt/homebrew/opt/openssl /usr/local/opt/openssl "/opt/R/`uname -m`"; do
+      [ -d "$prefix" ] || continue
+      try_dirs try_openssl "$prefix" "$prefix/include" "$prefix/lib" ssl crypto && return 0
+    done
+  fi
+  if [ "$WINDOWS" = yes ]; then
+    try_openssl "default paths" "" "-lssl -lcrypto -lz $SSL_WINDOWS_LIBS" && return 0
+  fi
+  try_openssl "default paths" "" "-lssl -lcrypto"
+}
+
+# Print how to install OpenSSL on this platform.
+openssl_install_advice() {
+  if [ "$CROSS" = yes ]; then
+    echo "Provide OpenSSL 3.5 or newer built for the target of the cross-compiler."
+  elif [ "$WINDOWS" = yes ]; then
+    echo "Use a current version of R with its matching Rtools (Rtools45 or newer), which includes OpenSSL 3.5 or newer."
+  else
+    case `uname -s` in
+      Darwin)
+        echo "Install OpenSSL using 'brew install openssl', or from the R-macos recipes at https://mac.r-project.org/bin/." ;;
+      Linux)
+        echo "Install OpenSSL 3.5 or newer: 'libssl-dev' on Debian or Ubuntu, 'openssl-devel' on Fedora, RHEL or CentOS." ;;
+      *)
+        echo "Install OpenSSL 3.5 or newer with its development files." ;;
+    esac
+  fi
+}
+
+# Print why this build has no TLS and how to enable it. This is both the
+# configure warning and, through src/no_tls.h, the R error for a TLS request. R
+# truncates errors at 1000 bytes by default.
+no_tls_message() {
+  found="OpenSSL $SSL_REASON_VERSION ($SSL_REASON_LABEL)"
+  echo "nanonext was built without TLS support."
+  case $SSL_REASON in
+    1) echo "The OpenSSL development files were not found." ;;
+    2) echo "$found is too old: version 3.5 or newer is required." ;;
+    3) echo "The headers of $found do not compile." ;;
+    4) echo "The headers of $found were found, but linking to its libraries failed." ;;
+    5) echo "The headers of $found do not match the library loaded at run time, or that library does not work." ;;
+    6) echo "The environment variable NANONEXT_NO_TLS was set during installation."
+       echo "Unset it, then reinstall nanonext from source."
+       return ;;
+  esac
+  openssl_install_advice
+  case $SSL_REASON in
+    2) [ "$WINDOWS" = yes ] || echo "If your system provides only an older version, install a separate, newer copy." ;;
+    [345]) echo "The headers and libraries must be from the same copy of OpenSSL." ;;
+  esac
+  if [ "$WINDOWS" = yes ]; then
+    echo "For a non-standard location, set the environment variables INCLUDE_DIR and LIB_DIR."
+  else
+    echo "For a non-standard location, set PKG_CONFIG_PATH, or use:"
+    echo "  R CMD INSTALL --configure-vars='INCLUDE_DIR=... LIB_DIR=...'"
+  fi
+  echo "Then reinstall nanonext from source."
+}
+
+# Write the message as a C string literal.
+no_tls_header() {
+  echo '/* Generated by configure -- do not edit by hand. */'
+  printf '%s\n' '#define NANO_NO_TLS_MESSAGE \'
+  no_tls_message | sed -e 's/[\\"]/\\&/g' -e '$!s/$/\\n/' -e 's/.*/  "&"/' -e '$!s/$/ \\/'
+}
+
+# Test one candidate libnng by running tools/nng_probe.c with the OpenSSL flags
+# selected above. On success sets NNG_CFLAGS and NNG_LIBS.
+try_nng() {
+  echo '#include <nng/nng.h>' > "$PROBE_DIR/nng.c"
+  $CC $2 $CPPFLAGS $CFLAGS -E "$PROBE_DIR/nng.c" > /dev/null 2>&1 || return 1
+  if [ "$TLS" = yes ] && [ "`openssl_header_version "$2 $SSL_CFLAGS"`" != "$SSL_VERSION" ]; then
+    NNG_REASON="its include directory holds another OpenSSL"
+  elif ! $CC $2 $SSL_CFLAGS $TLS_CPPFLAGS $CPPFLAGS $CFLAGS -c tools/nng_probe.c -o "$PROBE_DIR/nng.o" > /dev/null 2>&1; then
+    NNG_REASON="version 2.2.0 or newer is required"
+  elif ! $CC $CFLAGS "$PROBE_DIR/nng.o" $LDFLAGS $3 $SSL_LIBS -o "$PROBE_DIR/nng" > /dev/null 2>&1; then
+    NNG_REASON="linking fails"
+  elif reason=`"$PROBE_DIR/nng" "$SSL_RUNTIME" 2> /dev/null`; then
+    NNG_LABEL=$1; NNG_CFLAGS=$2; NNG_LIBS=$3
+    return 0
+  else
+    NNG_REASON=${reason:-"the test program fails"}
+  fi
+  return 1
+}
+
+find_nng() {
+  if [ -n "$INCLUDE_DIR$LIB_DIR" ]; then
+    try_dirs try_nng "INCLUDE_DIR / LIB_DIR" "$INCLUDE_DIR" "$LIB_DIR" nng && return 0
+  fi
+  try_pkg_config try_nng nng nng && return 0
+  for prefix in /usr/local /usr/local/opt/nng; do
+    [ -d "$prefix/include/nng" ] || continue
+    try_dirs try_nng "$prefix" "$prefix/include" "$prefix/lib" nng && return 0
+  done
+  try_nng "default paths" "" "-lnng" || try_nng "default paths" "" "-lnng -lpthread"
 }
 
 # --- NNG feature probes (ported from src/nng/.../CMakeLists.txt) -------------
@@ -172,28 +394,51 @@ nng_check_struct_member() {
   fi
 }
 
-# Find compiler and export flags
-CC=`"${R_HOME}/bin/R" CMD config CC`
-CFLAGS=`"${R_HOME}/bin/R" CMD config CFLAGS`
-LDFLAGS=`"${R_HOME}/bin/R" CMD config LDFLAGS`
-export CC CFLAGS LDFLAGS
+# Find compiler and flags
+r_config() { "${R_HOME}/bin/R" CMD config "$1" 2> /dev/null | tr -d '\r'; }
+CC=`r_config CC`
+CFLAGS=`r_config CFLAGS`
+CPPFLAGS=`r_config CPPFLAGS`
+LDFLAGS=`r_config LDFLAGS`
+CPICFLAGS=`r_config CPICFLAGS`
+SHLIB_LDFLAGS=`r_config SHLIB_LDFLAGS`
+export CC CFLAGS CPPFLAGS LDFLAGS
+
+CROSS=no
+case "$CC" in
+  *emcc*) CROSS=yes ;;
+esac
+
+ELF=no
+if [ "$CROSS" = no ] && [ "$WINDOWS" = no ] && [ "`uname -s`" != Darwin ]; then
+  ELF=yes
+fi
+
+# Rtools keeps pkg-config beside the compiler.
+if [ -z "$PKG_CONFIG" ]; then
+  PKG_CONFIG=pkg-config
+  case "$WINDOWS ${CC%% *}" in
+    "yes "*/*) PKG_CONFIG="`dirname "${CC%% *}"`/pkg-config" ;;
+  esac
+fi
+
+PROBE_DIR=`mktemp -d 2>/dev/null` || PROBE_DIR="./nano-conftest.$$"
+mkdir -p "$PROBE_DIR"
+trap 'rm -rf "$PROBE_DIR"' EXIT
 
 # Detect -latomic linker flag for ARM architectures (Raspberry Pi etc.)
 # Skip for Emscripten: wasm has no libatomic and emcc rejects -o /dev/null
-case "$CC" in
-  *emcc*) ;;
-  *)
-    echo "#include <stdint.h>
+if [ "$CROSS" = no ] && [ "$WINDOWS" = no ]; then
+  echo "#include <stdint.h>
 uint64_t v;
 int main() {
     return (int)__atomic_load_n(&v, __ATOMIC_ACQUIRE);
 }" | ${CC} -xc - -o /dev/null > /dev/null 2>&1
-    if [ $? -ne 0 ]; then
-      echo "Adding -latomic linker flag ..."
-      add_lib -latomic
-    fi
-    ;;
-esac
+  if [ $? -ne 0 ]; then
+    echo "Adding -latomic linker flag ..."
+    add_lib -latomic
+  fi
+fi
 
 # Inject Emscripten link-time tuning when building pthread-WASM
 case "$CC" in
@@ -205,92 +450,36 @@ case "$CC" in
     ;;
 esac
 
-# Determine whether to compile bundled libraries
-compile_mbedtls=0
-compile_nng=0
-MBEDTLS_SYS_CFLAGS=""
-MBEDTLS_SYS_LIBS=""
-NNG_SYS_CFLAGS=""
-NNG_SYS_LIBS=""
+# --- OpenSSL -----------------------------------------------------------------
+TLS=no
+TLS_CPPFLAGS=""
+rm -f src/no_tls.h
+if [ -n "$NANONEXT_NO_TLS" ]; then
+  reject_openssl 6
+elif find_openssl; then
+  TLS=yes
+fi
 
-if [ -n "$NANONEXT_LIBS" ]; then
-  echo "NANONEXT_LIBS is set... building from source"
-  compile_mbedtls=1
-  compile_nng=1
+if [ "$TLS" = yes ]; then
+  echo "Found OpenSSL $SSL_VERSION ($SSL_LABEL)"
 else
-  # Find MbedTLS
-  find_lib_paths "mbedtls" "-lmbedtls -lmbedx509 -lmbedcrypto"
-  MBEDTLS_SYS_CFLAGS="$LIB_CFLAGS"
-  MBEDTLS_SYS_LIBS="$LIB_LIBS"
+  TLS_CPPFLAGS="-DNANONEXT_NO_TLS=$SSL_REASON"
+  no_tls_header > src/no_tls.h
+  echo "*** WARNING ***"
+  no_tls_message
+fi
 
-  # Require Mbed TLS 3.6.x with the SSL cookie module, which NNG's Mbed TLS
-  # engine always initialises. 4.x removed the legacy crypto headers (rsa.h
-  # etc.) and APIs that src/tls.c relies on.
-  echo "#include <mbedtls/build_info.h>
-#include <mbedtls/ssl_cookie.h>
-#if MBEDTLS_VERSION_MAJOR != 3 || MBEDTLS_VERSION_MINOR != 6
-#error Mbed TLS 3.6 required
-#endif
-int main(void) {
-    mbedtls_ssl_cookie_ctx ctx;
-    mbedtls_ssl_cookie_init(&ctx);
-    (void) mbedtls_ssl_cookie_setup;
-    mbedtls_ssl_cookie_free(&ctx);
-    return 0;
-}" | ${CC} ${MBEDTLS_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${MBEDTLS_SYS_LIBS} -o nano-mbedtls-probe > /dev/null 2>&1
-  mbedtls_ok=$?
-  rm -rf nano-mbedtls-probe nano-mbedtls-probe.dSYM
-  if [ $mbedtls_ok -ne 0 ]; then
-    compile_mbedtls=1
-  else
-    echo "Found 'libmbedtls' $MBEDTLS_SYS_CFLAGS"
-  fi
-
-  # Find NNG
-  find_lib_paths "nng" "-lnng"
-  NNG_SYS_CFLAGS="$LIB_CFLAGS"
-  NNG_SYS_LIBS="$LIB_LIBS"
-
-  echo "#include <nng/nng.h>
-int main() {
-#if NNG_MAJOR_VERSION < 2 || NNG_MAJOR_VERSION == 2 && NNG_MINOR_VERSION < 2
-    *(void *) 0 = 0;
-#endif
-}" | ${CC} ${NNG_SYS_CFLAGS} -xc - -o /dev/null > /dev/null 2>&1
-  if [ $? -ne 0 ]; then
-    compile_nng=1
-  else
-    # A system libnng can pass the version and link checks yet have no TLS at
-    # runtime: nng_tls_config_alloc() always exists, as an ENOTSUP stub if need
-    # be. Also probe a non-blocking send on a bus socket, whose behaviour we
-    # rely on. Any failure selects the bundled build.
-    if echo "#include <nng/nng.h>
-int main(void) {
-    nng_tls_config *cfg;
-    nng_socket sock;
-    int rv;
-    if (nng_init(NULL) != 0)
-        return 1;
-    rv = nng_tls_config_alloc(&cfg, NNG_TLS_MODE_CLIENT);
-    if (rv == 0) {
-        nng_tls_config_free(cfg);
-        rv = nng_bus0_open(&sock);
-    }
-    if (rv == 0) {
-        rv = nng_send(sock, &rv, sizeof(rv), NNG_FLAG_NONBLOCK);
-        nng_socket_close(sock);
-    }
-    nng_fini();
-    return rv != 0;
-}" | ${CC} ${NNG_SYS_CFLAGS} ${CFLAGS} -xc - ${LDFLAGS} ${NNG_SYS_LIBS} -o nano-nng-probe > /dev/null 2>&1 && \
-       LD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$LD_LIBRARY_PATH" DYLD_LIBRARY_PATH="${LIB_DIR:+$LIB_DIR:}$DYLD_LIBRARY_PATH" \
-       ./nano-nng-probe > /dev/null 2>&1; then
-      echo "Found 'libnng' $NNG_SYS_CFLAGS"
-    else
-      compile_nng=1
-      echo "System 'libnng' lacks working TLS or non-blocking sends ... building from source"
-    fi
-    rm -rf nano-nng-probe nano-nng-probe.dSYM
+# --- NNG: system or bundled --------------------------------------------------
+compile_nng=1
+NNG_REASON=""
+if [ -n "$NANONEXT_LIBS" ]; then
+  echo "NANONEXT_LIBS is set... building NNG from source"
+elif [ "$CROSS" = no ] && [ "$WINDOWS" = no ]; then
+  if find_nng; then
+    compile_nng=0
+    echo "Found 'libnng' ($NNG_LABEL)"
+  elif [ -n "$NNG_REASON" ]; then
+    echo "System 'libnng' is not suitable: $NNG_REASON ... building from source"
   fi
 fi
 
@@ -309,15 +498,15 @@ fi
 # this platform. Every platform CRAN checks has the POSIX layer, so the stub
 # never displaces the real build there.
 NANONEXT_STUB=0
-if [ "$compile_nng" -eq 1 ]; then
+if [ "$compile_nng" -eq 1 ] && [ "$WINDOWS" = no ]; then
   # Only diagnose a missing POSIX layer when the compiler itself works: a broken
   # / empty CC must fail the real build loudly, not silently stub (stubbing would
   # mask a toolchain problem as an unsupported platform).
-  echo 'int main(void){return 0;}' > nano-cc.c
-  if ${CC} ${CFLAGS} -c nano-cc.c -o nano-cc.o > /dev/null 2>&1; then
+  echo 'int main(void){return 0;}' > "$PROBE_DIR/cc.c"
+  if ${CC} ${CFLAGS} -c "$PROBE_DIR/cc.c" -o "$PROBE_DIR/cc.o" > /dev/null 2>&1; then
     # NNG needs one of poll() or select() for its fallback pollers.
     essential_probe() {
-      cat > nano-essential.c <<EOF
+      cat > "$PROBE_DIR/essential.c" <<EOF
 #include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -331,14 +520,13 @@ int main(void) {
   return 0;
 }
 EOF
-      ${CC} ${CFLAGS} -c nano-essential.c -o nano-essential.o > /dev/null 2>&1
+      ${CC} ${CFLAGS} -c "$PROBE_DIR/essential.c" -o "$PROBE_DIR/essential.o" > /dev/null 2>&1
     }
     if ! essential_probe poll.h poll && ! essential_probe sys/select.h select; then
       echo "Platform lacks the POSIX threading/socket layer required by NNG."
       NANONEXT_STUB=1
     fi
   fi
-  rm -f nano-cc.c nano-cc.o nano-essential.c nano-essential.o
 fi
 
 if [ "$NANONEXT_STUB" -eq 1 ]; then
@@ -361,40 +549,36 @@ EOF
   exit 0
 fi
 
-# --- Mbed TLS: bundled or system --------------------------------------------
-# MBEDTLS_INC is the include flag the bundled NNG TLS engine and the package's
-# own tls.c compile against (bundled headers, or the detected system headers).
-if [ $compile_mbedtls -eq 1 ]; then
-  echo "Compiling bundled 'libmbedtls' in place ..."
-  MBEDTLS_INC="-Imbedtls/include"
-  PKG_CPPFLAGS="$PKG_CPPFLAGS -Imbedtls/include"
-  MBEDTLS_OBJECTS=`read_list tools/mbedtls.list | tr '\n' ' ' | sed 's/  */ /g; s/ *$//'`
+if [ $compile_nng -eq 0 ]; then
+  PKG_CPPFLAGS="$NNG_CFLAGS $SSL_CFLAGS $TLS_CPPFLAGS"
+  PKG_LIBS="$NNG_LIBS $SSL_LIBS $PKG_LIBS"
 else
-  MBEDTLS_INC="$MBEDTLS_SYS_CFLAGS"
-  PKG_CPPFLAGS="$PKG_CPPFLAGS $MBEDTLS_SYS_CFLAGS"
-  PKG_LIBS="$MBEDTLS_SYS_LIBS $PKG_LIBS"
-fi
-
-# --- NNG: bundled or system --------------------------------------------------
-if [ $compile_nng -eq 1 ]; then
   echo "Compiling bundled 'libnng' in place ..."
 
-  # Fixed NNG option set (all protocols / transports on, TLS = mbed, stats on).
-  # Identical common set to tools/generate_makevars.sh (Windows path).
-  NNG_COMMON_DEFS="-DNNG_STATIC_LIB -DNNG_ENABLE_STATS -DNNG_ENABLE_IPV6 -DNNG_RESOLV_CONCURRENCY=4 -DNNG_SUPP_HTTP -DNNG_SUPP_TLS -DNNG_SUPP_TLS_PSK -DNNG_TLS_ENGINE_MBEDTLS -DNNG_TRANSPORT_INPROC -DNNG_TRANSPORT_IPC -DNNG_TRANSPORT_TCP -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WS -DNNG_TRANSPORT_WSS -DNNG_TRANSPORT_FDC"
+  NNG_DEFS="$SSL_CFLAGS $NNG_COMMON_DEFS"
+  if [ "$TLS" = yes ]; then
+    NNG_DEFS="$NNG_DEFS $NNG_TLS_DEFS"
+    NNG_OBJECTS=`read_lists nng_common nng_tls`
+  else
+    NNG_OBJECTS=`read_lists nng_common nng_notls`
+  fi
 
+  # Package sources compile against the bundled NNG headers as a static library.
+  PKG_CPPFLAGS="-Inng/include -DNNG_STATIC_LIB $SSL_CFLAGS $TLS_CPPFLAGS"
+fi
+
+if [ $compile_nng -eq 1 ] && [ "$WINDOWS" = yes ]; then
+  NNG_DEFS="$NNG_DEFS $NNG_WINDOWS_DEFS"
+  NNG_OBJECTS="$NNG_OBJECTS `read_lists nng_windows`"
+  PKG_LIBS="$SSL_LIBS $NNG_WINDOWS_LIBS"
+elif [ $compile_nng -eq 1 ]; then
   # Feature-test macros: needed by glibc / SunOS, harmless elsewhere. Declared
   # unconditionally by NNG's POSIX layer; also used while probing so detection
   # matches compilation.
   POSIX_FT_DEFS="-D_GNU_SOURCE -D_REENTRANT -D_THREAD_SAFE -D_POSIX_PTHREAD_SEMANTICS"
 
-  IS_EMSCRIPTEN=no
-  case "$CC" in
-    *emcc*) IS_EMSCRIPTEN=yes ;;
-  esac
-
   # Platform -D set, derived from uname (mirrors NNG's CMakeLists platform block).
-  if [ "$IS_EMSCRIPTEN" = yes ]; then
+  if [ "$CROSS" = yes ]; then
     NNG_PLATFORM_DEFS="-DNNG_PLATFORM_POSIX -DNNG_PLATFORM_EMSCRIPTEN -DNNG_USE_GETTIMEOFDAY"
   else
     case `uname -s` in
@@ -414,14 +598,10 @@ if [ $compile_nng -eq 1 ]; then
     esac
   fi
 
-  # Seed the NNG define set: mbedtls include + fixed options + platform +
-  # feature-test macros. The probes below append the NNG_HAVE_* macros.
-  NNG_DEFS="$MBEDTLS_INC $NNG_COMMON_DEFS $NNG_PLATFORM_DEFS $POSIX_FT_DEFS"
+  NNG_DEFS="$NNG_DEFS $NNG_PLATFORM_DEFS $POSIX_FT_DEFS"
 
-  # Probe scratch space + flags. Probes use the build CFLAGS plus the feature-test
-  # macros so header availability and detection match the real compilation.
-  PROBE_DIR=`mktemp -d 2>/dev/null || echo "./nano-conftest.$$"`
-  mkdir -p "$PROBE_DIR"
+  # Probes use the build CFLAGS plus the feature-test macros so header
+  # availability and detection match the real compilation.
   CONFTEST_C="$PROBE_DIR/conftest.c"
   CONFTEST_X="$PROBE_DIR/conftest"
   PROBE_CFLAGS="$CFLAGS $POSIX_FT_DEFS"
@@ -488,8 +668,6 @@ if [ $compile_nng -eq 1 ]; then
   nng_check_sym timespec_get          time.h        NNG_HAVE_TIMESPEC_GET
   nng_check_sym getentropy            sys/random.h  NNG_HAVE_SYS_RANDOM
 
-  rm -rf "$PROBE_DIR"
-
   # Select exactly one poller in upstream's automatic order: the define picks
   # the backend in posix_pollq.h and the object provides it. Upstream never
   # probes port_create, so the event-ports poller is never auto-selected.
@@ -507,7 +685,7 @@ if [ $compile_nng -eq 1 ]; then
 
   # Select exactly one random source in upstream order. Emscripten always uses
   # /dev/urandom: getrandom is unresolved on wasm.
-  if [ "$IS_EMSCRIPTEN" = yes ]; then
+  if [ "$CROSS" = yes ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_urandom.o'
   elif [ "$NNG_HAVE_ARC4RANDOM" = yes ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_arc4random.o'
@@ -519,28 +697,47 @@ if [ $compile_nng -eq 1 ]; then
     RAND_OBJ='$(NNG)/platform/posix/posix_rand_urandom.o'
   fi
 
-  NNG_OBJECTS=`{ read_list tools/nng_common.list; read_list tools/nng_posix.list; } | tr '\n' ' ' | sed 's/  */ /g; s/ *$//'`
-  NNG_OBJECTS="$NNG_OBJECTS $POLLER_OBJ $RAND_OBJ"
-
-  # Package sources compile against the bundled NNG headers as a static library.
-  PKG_CPPFLAGS="$PKG_CPPFLAGS -Inng/include -DNNG_STATIC_LIB"
-else
-  PKG_CPPFLAGS="$PKG_CPPFLAGS $NNG_SYS_CFLAGS"
-  PKG_LIBS="$NNG_SYS_LIBS $PKG_LIBS"
+  NNG_OBJECTS="$NNG_OBJECTS `read_lists nng_posix` $POLLER_OBJ $RAND_OBJ"
+  PKG_LIBS="$SSL_LIBS $PKG_LIBS"
 fi
 
-# Trim leading/trailing whitespace from substituted values.
-PKG_CPPFLAGS=`echo "$PKG_CPPFLAGS" | sed 's/  */ /g; s/^ *//; s/ *$//'`
-PKG_LIBS=`echo "$PKG_LIBS" | sed 's/  */ /g; s/^ *//; s/ *$//'`
-NNG_DEFS=`echo "$NNG_DEFS" | sed 's/  */ /g; s/^ *//; s/ *$//'`
+# Hide the symbols of a static OpenSSL or libnng: they are exported otherwise.
+if [ "$CROSS" = no ] && [ "$WINDOWS" = no ]; then
+  case `uname -s` in
+    Darwin) hide_flag="-Wl,-exported_symbol,_R_init_nanonext" ;;
+    *)      hide_flag="-Wl,--exclude-libs,ALL" ;;
+  esac
+  echo 'void R_init_nanonext(void) {}' > "$PROBE_DIR/hide.c"
+  if $CC $CFLAGS $CPICFLAGS $SHLIB_LDFLAGS "$PROBE_DIR/hide.c" $LDFLAGS $hide_flag -o "$PROBE_DIR/hide.so" > /dev/null 2>&1; then
+    add_lib "$hide_flag"
+  fi
+fi
+
+# Collapse whitespace and escape a value for the sed replacements below.
+sed_value() {
+  printf '%s\n' "$1" | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//; s/[\\&|]/\\&/g'
+}
 
 # Write to Makevars
+PKG_CPPFLAGS=`sed_value "$PKG_CPPFLAGS"`
+PKG_LIBS=`sed_value "$PKG_LIBS"`
+NNG_DEFS=`sed_value "$NNG_DEFS"`
+NNG_OBJECTS=`sed_value "$NNG_OBJECTS"`
 sed -e "s|@cppflags@|$PKG_CPPFLAGS|" \
     -e "s|@libs@|$PKG_LIBS|" \
     -e "s|@nng_defs@|$NNG_DEFS|" \
     -e "s|@nng_objects@|$NNG_OBJECTS|" \
-    -e "s|@mbedtls_objects@|$MBEDTLS_OBJECTS|" \
-    src/Makevars.in > src/Makevars
+    src/Makevars.in > "$MAKEVARS"
+
+# Every object depends on the stamp, so replace it only when the configuration
+# differs from that of the existing objects.
+{
+  echo "$CC | $CFLAGS | $CPPFLAGS | $LDFLAGS"
+  echo "OpenSSL $SSL_VERSION | $SSL_RUNTIME"
+  cat "$MAKEVARS"
+  [ "$TLS" = yes ] || cat src/no_tls.h
+} > "$PROBE_DIR/stamp"
+cmp -s "$PROBE_DIR/stamp" src/nanonext.stamp || cp "$PROBE_DIR/stamp" src/nanonext.stamp
 
 # Success
 exit 0

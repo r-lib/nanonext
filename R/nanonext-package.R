@@ -68,7 +68,7 @@
 #' @section Links:
 #'
 #' NNG: <https://nng.nanomsg.org/> \cr
-#' Mbed TLS: <https://www.trustedfirmware.org/projects/mbed-tls/>
+#' OpenSSL: <https://www.openssl.org/>
 #'
 #' @useDynLib nanonext, .registration = TRUE
 #'

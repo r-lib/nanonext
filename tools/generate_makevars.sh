@@ -1,107 +1,65 @@
 #!/bin/sh
 
-# Regenerate src/Makevars.in, src/Makevars.win and src/Makevars.ucrt from the
-# authoritative source-list files under tools/.
+# Regenerate src/Makevars.in from the authoritative source lists under tools/.
 #
-# The bundled NNG and Mbed TLS sources are compiled directly into nanonext.so
-# via explicit per-object make rules -- no cmake, no static archives, no install
-# step. This script is the single source of truth for those rules: it is invoked
-# by tools/update_nng.sh and tools/update_mbedtls.sh after a vendoring refresh,
-# and may be run by hand. The three Makevars are GENERATED ARTIFACTS and carry a
-# "do not edit by hand" banner; edit the tools/*.list inputs instead.
+# Usage: ./tools/generate_makevars.sh [OUTPUT]
 #
-# The shared rule block (all nng-common + mbedtls objects) is emitted byte for
-# byte into all three Makevars, so the common recipes cannot drift across files.
-# Only the platform block (posix vs windows) and the per-OS preamble differ.
+# The bundled NNG sources are compiled directly into nanonext.so via explicit
+# per-object make rules -- no cmake, no static archives, no install step. This
+# script is the single source of truth for those rules: it is invoked by
+# tools/update_nng.sh after a vendoring refresh, and may be run by hand.
+# Makevars.in is a GENERATED ARTIFACT; edit the tools/*.list inputs instead.
+#
+# One template serves every platform and TLS variant: configure substitutes the
+# flags and the object set, producing src/Makevars, or src/Makevars.win when run
+# from configure.win / configure.ucrt.
 
 set -e
 
 PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLS="$PKG_ROOT/tools"
-SRC="$PKG_ROOT/src"
+OUTPUT="${1:-$PKG_ROOT/src/Makevars.in}"
 
-# --- Windows fixed flags (no configure step on Windows) ----------------------
-# NNG defines for the bundled build: the common set shared with configure (the
-# package-relevant subset of the cmake oracle's defines; the oracle's protocol,
-# thread-limit and receive-size defines equal the in-source defaults), plus the
-# fixed Windows platform macros and the string helpers every UCRT toolchain
-# provides. NNG_HAVE_UNIX_SOCKETS is not set here: tools/patch_nng.sh defines
-# it in core/defs.h when the toolchain has <afunix.h>. The cmake-only
-# NNG_HAVE_CONDVAR / NNG_HAVE_SNPRINTF / NNG_HAVE_TIMESPEC_GET sanity checks
-# are never referenced in C source.
-NNG_COMMON_DEFS='-DNNG_STATIC_LIB -DNNG_ENABLE_STATS -DNNG_ENABLE_IPV6 -DNNG_RESOLV_CONCURRENCY=4 -DNNG_SUPP_HTTP -DNNG_SUPP_TLS -DNNG_SUPP_TLS_PSK -DNNG_TLS_ENGINE_MBEDTLS -DNNG_TRANSPORT_INPROC -DNNG_TRANSPORT_IPC -DNNG_TRANSPORT_TCP -DNNG_TRANSPORT_TLS -DNNG_TRANSPORT_WS -DNNG_TRANSPORT_WSS -DNNG_TRANSPORT_FDC'
-WIN_PLATFORM_DEFS='-DNNG_PLATFORM_WINDOWS -D_WIN32_WINNT=0x0600 -D_CRT_SECURE_NO_WARNINGS -D_CRT_RAND_S -DNNG_HAVE_STRNLEN=1 -DNNG_HAVE_STRCASECMP=1 -DNNG_HAVE_STRNCASECMP=1'
-WIN_LIBS='-lws2_32 -lmswsock -ladvapi32 -lbcrypt -liphlpapi'
-
-# Strip comment/blank lines from a .list file.
-read_list() { grep -v '^#' "$1" | grep -v '^[[:space:]]*$'; }
-
-# Join object lines (stdin) into one trimmed, space-separated line.
-join_objs() { tr '\n' ' ' | sed 's/  */ /g; s/^ *//; s/ *$//'; }
-
-# Emit one explicit compile rule per object (object paths read from stdin).
-# The recipe is identical to R's own .c.o suffix rule with the relevant group's
-# *_CPPFLAGS prepended; it names its source explicitly and uses only portable
-# make variables, so any POSIX make builds it (no pattern rules, no VPATH, no
-# automatic-variable source refs).
+# Emit one explicit compile rule per object in the named lists. The recipe is
+# identical to R's own .c.o suffix rule with $(NNG_CPPFLAGS) prepended; it names
+# its source explicitly and uses only portable make variables, so any POSIX make
+# builds it (no pattern rules, no VPATH, no automatic-variable source refs).
 emit_rules() {
-  while IFS= read -r obj; do
-    case "$obj" in
-      ''|\#*) continue ;;
-    esac
-    src=$(printf '%s' "$obj" | sed 's/\.o$/.c/')
-    case "$obj" in
-      '$(MBED)'*) grp='$(MBED_CPPFLAGS)' ;;
-      *)          grp='$(NNG_CPPFLAGS)' ;;
-    esac
-    printf '%s: %s\n\t$(CC) %s $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c %s -o $@\n' \
-      "$obj" "$src" "$grp" "$src"
+  for list in "$@"; do
+    grep -v '^#' "$TOOLS/$list.list" | grep -v '^[[:space:]]*$'
+  done | while IFS= read -r obj; do
+    src="${obj%.o}.c"
+    printf '%s: %s\n\t$(CC) $(NNG_CPPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -c %s -o $@\n' \
+      "$obj" "$src" "$src"
   done
 }
 
-NNG_COMMON="$TOOLS/nng_common.list"
-NNG_POSIX="$TOOLS/nng_posix.list"
-NNG_POLLERS="$TOOLS/nng_pollers.list"
-NNG_RAND="$TOOLS/nng_rand.list"
-NNG_WINDOWS="$TOOLS/nng_windows.list"
-MBED="$TOOLS/mbedtls.list"
-
-# ============================================================================
-# src/Makevars.in  (POSIX / macOS / wasm template; configure substitutes the
-# include flags, defines, link flags and bundled object lists)
-# ============================================================================
 {
   cat <<'EOF'
 # Generated by tools/generate_makevars.sh -- do not edit by hand.
 #
-# The bundled NNG and Mbed TLS sources are compiled directly into nanonext.so
-# (no cmake, no static archive, no install step). configure substitutes:
-#   @cppflags@         package include flags (bundled: -Inng/include
-#                      -Imbedtls/include -DNNG_STATIC_LIB; system: detected -I)
-#   @nng_defs@         mbedtls include + the full NNG -D set (probe-derived)
-#   @nng_objects@      bundled NNG objects (empty when a system libnng is used)
-#   @mbedtls_objects@  bundled Mbed TLS objects (empty for a system libmbedtls)
-#   @libs@             link flags (system libs and/or -lpthread/-latomic/...)
+# The bundled NNG sources are compiled directly into nanonext.so (no cmake, no
+# static archive, no install step). configure substitutes:
+#   cppflags     package include flags and defines (NANONEXT_NO_TLS and its
+#                  reason code in a build without TLS)
+#   libs         link flags
+#   nng_defs     the full NNG -D set (probe-derived)
+#   nng_objects  bundled NNG objects (empty when a system libnng is used)
 #
 # PKG_CFLAGS carries $(C_VISIBILITY) (-fvisibility=hidden) which reaches every
-# object via $(ALL_CFLAGS), hiding the bundled nng_*/mbedtls_* symbols.
+# object via $(ALL_CFLAGS), hiding the bundled nng_* symbols.
 PKG_CPPFLAGS = @cppflags@
 PKG_CFLAGS = $(C_VISIBILITY)
 PKG_LIBS = @libs@
 
-MBED = mbedtls/library
 NNG = nng/src
-
-MBED_CPPFLAGS = -Imbedtls/include -Imbedtls/library
 NNG_CPPFLAGS = -Inng/src -Inng/include @nng_defs@
 
 # Top-level package sources (built by R's own suffix rules)
 P_OBJECTS = aio.o comms.o core.o dispatcher.o init.o ncurl.o net.o proto.o server.o sync.o thread.o tls.o utils.o
-# Bundled objects (empty when the corresponding system library is used)
 NNG_OBJECTS = @nng_objects@
-MBEDTLS_OBJECTS = @mbedtls_objects@
 
-OBJECTS = $(P_OBJECTS) $(NNG_OBJECTS) $(MBEDTLS_OBJECTS)
+OBJECTS = $(P_OBJECTS) $(NNG_OBJECTS)
 
 # `all:` MUST be the first target: an explicit object rule below would otherwise
 # become make's default goal when R CMD SHLIB invokes make with no target.
@@ -109,59 +67,15 @@ all: $(SHLIB)
 
 $(SHLIB): $(OBJECTS)
 
+# configure rewrites this only when the SDK, flags or object set change.
+$(OBJECTS): nanonext.stamp
+
 # --- Explicit compile rules for every possible bundled source ----------------
 # Rules are harmless when their object is not in OBJECTS, so configure can pick
-# the poller/rand variant without editing rules.
+# the platform, poller, random source and TLS variant without editing rules.
 EOF
-  # Shared block (nng-common + mbedtls): byte-identical across all 3 Makevars.
-  { read_list "$NNG_COMMON"; read_list "$MBED"; } | emit_rules
-  # POSIX platform block (always-posix base + every poller/rand variant).
-  { read_list "$NNG_POSIX"; read_list "$NNG_POLLERS"; read_list "$NNG_RAND"; } | emit_rules
+  emit_rules nng_common nng_tls nng_notls nng_posix nng_pollers nng_rand nng_windows
   printf '\n.PHONY: all clean\nclean:\n\trm -f $(OBJECTS) $(SHLIB)\n'
-} > "$SRC/Makevars.in"
+} > "$OUTPUT"
 
-# ============================================================================
-# src/Makevars.win and src/Makevars.ucrt  (fully static -- no configure step)
-# 64-bit UCRT only (R >= 4.2, Rtools42 or newer). The two files are
-# byte-identical: R 4.2+ reads .ucrt in preference to .win, and both are kept
-# should R return to .win.
-# ============================================================================
-WIN_NNG_OBJECTS=$( { read_list "$NNG_COMMON"; read_list "$NNG_WINDOWS"; } | join_objs )
-WIN_MBEDTLS_OBJECTS=$( read_list "$MBED" | join_objs )
-
-write_windows_makevars() {
-  {
-    printf '# Generated by tools/generate_makevars.sh -- do not edit by hand.\n'
-    printf '#\n# 64-bit UCRT (Rtools42 or newer). The bundled NNG and Mbed TLS sources\n'
-    printf '# compile directly into nanonext.dll (no cmake, no static archive). Fully\n'
-    printf '# static: Windows needs no feature probing.\n'
-    printf '#\n# PKG_CFLAGS carries $(C_VISIBILITY) to hide the bundled nng_*/mbedtls_* symbols.\n'
-    printf 'PKG_CPPFLAGS = -Inng/include -Imbedtls/include -DNNG_STATIC_LIB\n'
-    printf 'PKG_CFLAGS = $(C_VISIBILITY)\n'
-    printf 'PKG_LIBS = %s\n\n' "$WIN_LIBS"
-    printf 'MBED = mbedtls/library\n'
-    printf 'NNG = nng/src\n\n'
-    printf 'MBED_CPPFLAGS = -Imbedtls/include -Imbedtls/library\n'
-    printf 'NNG_CPPFLAGS = -Inng/src -Inng/include -Imbedtls/include %s %s\n\n' \
-      "$NNG_COMMON_DEFS" "$WIN_PLATFORM_DEFS"
-    printf 'P_OBJECTS = aio.o comms.o core.o dispatcher.o init.o ncurl.o net.o proto.o server.o sync.o thread.o tls.o utils.o\n'
-    printf 'NNG_OBJECTS = %s\n' "$WIN_NNG_OBJECTS"
-    printf 'MBEDTLS_OBJECTS = %s\n\n' "$WIN_MBEDTLS_OBJECTS"
-    printf 'OBJECTS = $(P_OBJECTS) $(NNG_OBJECTS) $(MBEDTLS_OBJECTS)\n\n'
-    printf 'all: $(SHLIB)\n\n'
-    printf '$(SHLIB): $(OBJECTS)\n\n'
-    # Shared block (nng-common + mbedtls): byte-identical to Makevars.in.
-    { read_list "$NNG_COMMON"; read_list "$MBED"; } | emit_rules
-    # Windows platform block.
-    read_list "$NNG_WINDOWS" | emit_rules
-    printf '\n.PHONY: all clean\nclean:\n\trm -f $(OBJECTS) $(SHLIB)\n'
-  }
-}
-
-write_windows_makevars > "$SRC/Makevars.ucrt"
-cp "$SRC/Makevars.ucrt" "$SRC/Makevars.win"
-
-echo "Generated:"
-echo "  src/Makevars.in"
-echo "  src/Makevars.win"
-echo "  src/Makevars.ucrt"
+echo "Generated $OUTPUT"
