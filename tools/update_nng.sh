@@ -3,36 +3,36 @@
 # Vendor / refresh the bundled NNG sources and regenerate the build files.
 #
 # Usage:
-#   MBEDTLS_ROOT_DIR=/path/to/mbedtls-3.6 ./tools/update_nng.sh [VERSION]
+#   OPENSSL_ROOT_DIR=/path/to/openssl ./tools/update_nng.sh [VERSION]
 #                                       refresh src/nng from upstream VERSION
-#   MBEDTLS_ROOT_DIR=/path/to/mbedtls-3.6 ./tools/update_nng.sh --verify [VERSION]
-#                                       check the committed source lists against
-#                                       a fresh cmake "oracle" build (no writes)
+#   OPENSSL_ROOT_DIR=/path/to/openssl ./tools/update_nng.sh --verify [VERSION]
+#                                       check the committed sources, lists,
+#                                       defines and Makevars template against
+#                                       a fresh refresh (no writes)
 #
 # The bundled NNG compiles directly into nanonext.so via the per-object rules in
-# src/Makevars*. cmake is used here ONLY as the verification oracle for the
-# object set (export of compile_commands.json) -- it is not part of the package
-# build. This script is the maintenance contract: it derives the authoritative
-# tools/nng_*.list source lists from that oracle, applies tools/patch_nng.sh, and
-# regenerates the three Makevars via tools/generate_makevars.sh.
+# src/Makevars. cmake is used here ONLY as the verification oracle for the
+# object and define sets (export of compile_commands.json) -- it is not part of
+# the package build. This script is the maintenance contract: it derives the
+# authoritative tools/nng_*.list source lists from the oracles, applies
+# tools/patch_nng.sh, and regenerates src/Makevars.in via
+# tools/generate_makevars.sh.
 #
-# The oracle is a library-only, TLS-enabled configure matching the package
-# build: Mbed TLS engine, UDP and DTLS transports off, everything else at the
-# NNG defaults. NNG 2 refuses a TLS configure without an engine, so a Mbed TLS
-# 3.6.x SDK (headers plus the mbedtls, mbedx509 and mbedcrypto libraries, built
-# with MBEDTLS_SSL_COOKIE_C) is a maintainer-only prerequisite here. Point
-# MBEDTLS_ROOT_DIR at its install prefix when it is not on the default search
-# path. Package users never need it: the package build uses the bundled sources.
+# There are two library-only oracles, matching the two package builds: the
+# OpenSSL TLS engine, and TLS disabled. Both have the UDP and DTLS transports
+# off and everything else at the NNG defaults. The first needs an OpenSSL >= 3.5
+# SDK: point OPENSSL_ROOT_DIR at its install prefix when it is not in a standard
+# location.
 #
-# For offline testing the oracle build dir can be supplied via NNG_ORACLE_DIR
-# (must contain compile_commands.json); the upstream clone/cmake steps are then
-# skipped.
+# For offline testing the oracle build dirs can be supplied via NNG_ORACLE_DIR
+# (OpenSSL), NNG_NOTLS_ORACLE_DIR and NNG_ORACLE_SRC (the configured NNG tree);
+# the upstream clone/cmake steps are then skipped.
 #
 # A POSIX oracle says nothing about Windows. To verify tools/nng_windows.list and
-# the Windows defines in src/Makevars.ucrt, also pass NNG_WIN_ORACLE_DIR: the
-# build dir of the same cmake configure run for Windows (natively, or with a
-# mingw-w64 UCRT cross toolchain), plus NNG_WIN_ORACLE_SRC when its source tree
-# is not named nng.
+# the Windows defines in configure, also pass NNG_WIN_ORACLE_DIR and
+# NNG_WIN_NOTLS_ORACLE_DIR: the build dirs of the same two cmake configures run
+# for Windows (natively, or with a mingw-w64 UCRT cross toolchain), plus
+# NNG_WIN_ORACLE_SRC when their source tree is not named nng.
 
 set -e
 export LC_ALL=C
@@ -56,14 +56,25 @@ for arg in "$@"; do
 done
 [ -n "$VERSION" ] || VERSION="$NNG_DEFAULT_VERSION"
 
+die() { echo "Error: $*" >&2; exit 1; }
+
 # Source paths (relative to nng/src) that nanonext does not bundle: the
-# deprecated legacy API, the OpenSSL / wolfSSL engines and the TLS stubs (the
-# Mbed TLS engine is always built), the UDP and DTLS transports, every unit
-# test, NNG's own CLI tools / test framework, and core/log.c (unreferenced once
-# tools/patch_nng.sh stubs the nng/nng.h logging API to no-ops). These are
-# removed from the staged tree AND filtered from the derived object lists (and
-# from --verify).
-PRUNE_RE='^(testing|tools)/|/(openssl|wolfssl)/|^sp/transport/(udp|dtls)/|_test\.c$|^nng_legacy\.c$|^core/log\.c$|^supplemental/tls/tls_stubs\.c$|^supplemental/websocket/stub\.c$'
+# deprecated legacy API, the Mbed TLS / wolfSSL engines, the UDP and DTLS
+# transports, every unit test, NNG's own CLI tools / test framework, and
+# core/log.c (unreferenced once tools/patch_nng.sh stubs the nng/nng.h logging
+# API to no-ops). These are removed from the staged tree AND filtered from the
+# derived object lists.
+PRUNE_RE='^(testing|tools)/|/(mbedtls|wolfssl)/|^sp/transport/(udp|dtls)/|_test\.c$|^nng_legacy\.c$|^core/log\.c$|^supplemental/websocket/stub\.c$'
+
+# The TLS-dependent objects of each variant. The oracles must differ by exactly
+# these: one engine, or the stubs.
+TLS_OBJECTS='$(NNG)/sp/transport/tls/tls.o
+$(NNG)/supplemental/tls/openssl/openssl.o
+$(NNG)/supplemental/tls/tls_common.o
+$(NNG)/supplemental/tls/tls_dialer.o
+$(NNG)/supplemental/tls/tls_listener.o
+$(NNG)/supplemental/tls/tls_stream.o'
+NOTLS_OBJECTS='$(NNG)/supplemental/tls/tls_stubs.o'
 
 # Normalise a compile_commands.json into the sorted set of bundled objects in
 # $(NNG)/<path>.o form (paths relative to nng/src). Keeps only sources under the
@@ -80,100 +91,54 @@ oracle_objects() {
     sort -u
 }
 
-# Verify a Mbed TLS SDK prefix: matched 3.6.x headers and libraries, including
-# the SSL cookie module NNG 2.1's Mbed TLS engine always uses. Prints the
-# reason and returns non-zero when the prefix is unusable.
-check_mbedtls_sdk() {
-  root=$1
-  inc="$root/include"
-  if [ ! -f "$inc/mbedtls/build_info.h" ] || [ ! -f "$inc/mbedtls/ssl_cookie.h" ]; then
-    echo "  $root: no Mbed TLS 3.6 headers (mbedtls/build_info.h, mbedtls/ssl_cookie.h)" >&2
-    return 1
-  fi
-  ver=$(sed -nE 's/^#define[[:space:]]+MBEDTLS_VERSION_STRING[[:space:]]+"([^"]+)".*/\1/p' "$inc/mbedtls/build_info.h")
+# Print the version of the OpenSSL SDK at a prefix; fail unless it is >= 3.5
+# with libraries.
+openssl_sdk_version() {
+  hdr="$1/include/openssl/opensslv.h"
+  [ -f "$hdr" ] || return 1
+  ls "$1"/lib*/libssl.* "$1"/lib/*/libssl.* > /dev/null 2>&1 || return 1
+  ver=$(sed -nE 's/^#[[:space:]]*define[[:space:]]+OPENSSL_VERSION_(MAJOR|MINOR)[[:space:]]+([0-9]+).*/\2/p' "$hdr" | paste -sd. -)
   case "$ver" in
-    3.6.*) ;;
-    *) echo "  $root: holds Mbed TLS '$ver', 3.6.x is required" >&2; return 1 ;;
+    3.[5-9]|3.[1-9][0-9]*|[4-9].*|[1-9][0-9]*.*) echo "$ver" ;;
+    *) return 1 ;;
   esac
-  libdir=""
-  for d in "$root/lib" "$root/lib64"; do
-    if ls "$d"/libmbedtls.* "$d"/libmbedx509.* "$d"/libmbedcrypto.* > /dev/null 2>&1; then
-      libdir=$d; break
-    fi
-  done
-  if [ -z "$libdir" ]; then
-    echo "  $root: the mbedtls, mbedx509 and mbedcrypto libraries were not found" >&2
-    return 1
-  fi
-  probe=$(mktemp -d)
-  cat > "$probe/cookie.c" <<'EOF'
-#include <mbedtls/build_info.h>
-#include <mbedtls/ssl_cookie.h>
-#if MBEDTLS_VERSION_MAJOR != 3 || MBEDTLS_VERSION_MINOR != 6
-#error "Mbed TLS 3.6 required"
-#endif
-int main(void) {
-  mbedtls_ssl_cookie_ctx ctx;
-  mbedtls_ssl_cookie_init(&ctx);
-  (void) mbedtls_ssl_cookie_setup;
-  mbedtls_ssl_cookie_free(&ctx);
-  return 0;
-}
-EOF
-  if ! ${CC:-cc} -I"$inc" "$probe/cookie.c" -L"$libdir" -lmbedtls -lmbedx509 -lmbedcrypto -o "$probe/cookie"; then
-    rm -rf "$probe"
-    echo "  $root: Mbed TLS $ver lacks a working SSL cookie module (MBEDTLS_SSL_COOKIE_C)" >&2
-    return 1
-  fi
-  rm -rf "$probe"
-  echo "Using Mbed TLS $ver SDK at $root" >&2
 }
 
-# Select the Mbed TLS SDK prefix: MBEDTLS_ROOT_DIR when set, else the first
+# Select the OpenSSL SDK prefix: OPENSSL_ROOT_DIR when set, else the first
 # usable standard location.
-resolve_mbedtls_root() {
-  if [ -n "$MBEDTLS_ROOT_DIR" ]; then
-    check_mbedtls_sdk "$MBEDTLS_ROOT_DIR" || {
-      echo "Error: MBEDTLS_ROOT_DIR does not hold a usable Mbed TLS 3.6.x SDK." >&2
-      exit 1
-    }
-    MBED_ROOT=$MBEDTLS_ROOT_DIR
-    return
-  fi
-  for r in /usr/local /usr /opt/homebrew/opt/mbedtls@3 /usr/local/opt/mbedtls@3; do
-    if check_mbedtls_sdk "$r" 2> /dev/null; then
-      MBED_ROOT=$r
+resolve_openssl_root() {
+  for r in ${OPENSSL_ROOT_DIR:-/opt/homebrew/opt/openssl /usr/local/opt/openssl /usr/local /usr}; do
+    if ver=$(openssl_sdk_version "$r"); then
+      SSL_ROOT=$r
+      echo "Using OpenSSL $ver SDK at $r" >&2
       return
     fi
   done
-  echo "Error: no Mbed TLS 3.6.x SDK found. The NNG cmake oracle needs one (with" >&2
-  echo "MBEDTLS_SSL_COOKIE_C): install it and set MBEDTLS_ROOT_DIR to its prefix." >&2
-  exit 1
+  die "no OpenSSL >= 3.5 SDK found; install one and set OPENSSL_ROOT_DIR to its prefix."
 }
 
-# Build the cmake oracle for a checked-out NNG tree into $2.
-build_oracle() {
-  src=$1; bld=$2
-  CC=`"${R_HOME:-$(R RHOME)}/bin/R" CMD config CC 2>/dev/null || echo cc`
+# Build the cmake oracles for a checked-out NNG tree into $2 (OpenSSL) and $3
+# (no TLS).
+build_oracles() {
+  src=$1
+  CC=$("${R_HOME:-$(R RHOME)}/bin/R" CMD config CC 2>/dev/null || echo cc)
   export CC
-  resolve_mbedtls_root
-  mbed_args="-DCMAKE_PREFIX_PATH=$MBED_ROOT -DMBEDTLS_ROOT=$MBED_ROOT"
-  if [ -d "$MBED_ROOT/lib/cmake/MbedTLS" ]; then
-    mbed_args="$mbed_args -DMbedTLS_DIR=$MBED_ROOT/lib/cmake/MbedTLS"
+  resolve_openssl_root
+  build_oracle "$src" "$2" -DNNG_ENABLE_TLS=ON -DNNG_TLS_ENGINE=openssl -DOPENSSL_ROOT_DIR="$SSL_ROOT"
+  build_oracle "$src" "$3" -DNNG_ENABLE_TLS=OFF
+  if [ "$SSL_ROOT" != /usr ] && ! grep -q "$SSL_ROOT/include" "$2/compile_commands.json"; then
+    die "the oracle did not use the OpenSSL headers under $SSL_ROOT/include."
   fi
-  if ! cmake -S "$src" -B "$bld" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+}
+
+build_oracle() {
+  bld=$2
+  if ! cmake -S "$1" -B "$bld" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DCMAKE_BUILD_TYPE=Release -DNNG_TESTS=OFF -DNNG_TOOLS=OFF \
-        -DNNG_ENABLE_TLS=ON -DNNG_TLS_ENGINE=mbed \
         -DNNG_TRANSPORT_UDP=OFF -DNNG_TRANSPORT_DTLS=OFF \
-        $mbed_args > "$bld.log" 2>&1; then
+        "${@:3}" > "$bld.log" 2>&1; then
     cat "$bld.log" >&2
-    echo "Error: cmake oracle configure failed." >&2
-    exit 1
-  fi
-  if [ "$MBED_ROOT" != /usr ] && ! grep -q "$MBED_ROOT/include" "$bld/compile_commands.json"; then
-    cat "$bld.log" >&2
-    echo "Error: the oracle did not use the Mbed TLS headers under $MBED_ROOT/include." >&2
-    exit 1
+    die "cmake oracle configure failed."
   fi
 }
 
@@ -181,15 +146,26 @@ read_list() { grep -v '^#' "$1" | grep -v '^[[:space:]]*$'; }
 
 # The package-relevant -D set of an oracle (from the core/aio.c command). Drops
 # library-build defines and those equal to in-source defaults (protocol
-# NNG_HAVE_*, thread limits, receive-size default, endianness), plus the
-# cmake-only Windows sanity checks and NNG_HAVE_UNIX_SOCKETS, which
-# tools/patch_nng.sh derives from <afunix.h> on Windows.
+# NNG_HAVE_*, thread limits, receive-size default, endianness), the cmake-only
+# Windows sanity checks, NNG_HAVE_UNIX_SOCKETS, which tools/patch_nng.sh derives
+# from <afunix.h> on Windows, and NNG_SUPP_DTLS_1_3, which cmake derives from
+# the OpenSSL headers although DTLS is not built.
 oracle_defines() {
   grep '"command"' "$1/compile_commands.json" | grep '/core/aio\.c' | head -1 |
     tr ' ' '\n' | grep '^-D' |
-    grep -vE '^-D(NDEBUG|nng_EXPORTS|NNG_(PRIVATE|SHARED_LIB|HIDDEN_VISIBILITY|RECVMAXSZ_DEFAULT|LITTLE_ENDIAN|BIG_ENDIAN)|NNG_MAX_[A-Z_]+|NNG_HAVE_(BUS0|PAIR0|PAIR1|PUB0|SUB0|REQ0|REP0|PUSH0|PULL0|SURVEYOR0|RESPONDENT0|CONDVAR|SNPRINTF|TIMESPEC_GET|UNIX_SOCKETS))(=|$)' |
+    grep -vE '^-D(NDEBUG|nng_EXPORTS|NNG_SUPP_DTLS_1_3|NNG_(PRIVATE|SHARED_LIB|HIDDEN_VISIBILITY|RECVMAXSZ_DEFAULT|LITTLE_ENDIAN|BIG_ENDIAN)|NNG_MAX_[A-Z_]+|NNG_HAVE_(BUS0|PAIR0|PAIR1|PUB0|SUB0|REQ0|REP0|PUSH0|PULL0|SURVEYOR0|RESPONDENT0|CONDVAR|SNPRINTF|TIMESPEC_GET|UNIX_SOCKETS))(=|$)' |
     sort -u
 }
+
+# The -D set of the named configure variables.
+configure_defines() {
+  for v in "$@"; do
+    sed -nE "s/^$v=\"(.*)\"\$/\1/p" "$PKG_ROOT/configure"
+  done | tr ' ' '\n' | grep '^-D' | grep -v '^-DNNG_STATIC_LIB$' | sort -u
+}
+
+# Defines that configure derives from the platform and its feature probes.
+PLATFORM_DEFS_RE='^-D(_|NNG_(PLATFORM|HAVE|USE|POLLQ)_)'
 
 # List the poller / random-source / Windows variants present in a source tree.
 variant_objects() {
@@ -202,146 +178,158 @@ variant_objects() {
   done
 }
 
-# Obtain an oracle build dir (clone + cmake, unless NNG_ORACLE_DIR supplied).
-WORK=""
-NNG_TREE=""
-get_oracle_dir() {
-  if [ -n "$NNG_ORACLE_DIR" ]; then
-    NNG_TREE="${NNG_ORACLE_SRC:?set NNG_ORACLE_SRC to the configured NNG tree}"
-    return
-  fi
-  WORK=$(mktemp -d)
-  echo "Cloning NNG ($VERSION) ..." >&2
-  git clone --quiet "$NNG_REPO" "$WORK/nng"
-  git -C "$WORK/nng" checkout --quiet "$VERSION"
-  echo "Configuring cmake oracle ..." >&2
-  build_oracle "$WORK/nng" "$WORK/build"
-  NNG_ORACLE_DIR="$WORK/build"
-  NNG_TREE=$(cd "$WORK/nng" && pwd -P)
+write_list() {
+  {
+    echo "# Generated by tools/update_nng.sh -- single source of truth for the build."
+    echo "# Object paths use the \$(NNG) make variable. Do not edit by hand."
+    cat
+  } > "$1"
 }
 
-hdr="# Generated by tools/update_nng.sh -- single source of truth for the build.\n# Object paths use the \$(NNG) make variable. Do not edit by hand.\n"
-
-# Categorise the oracle object set and (re)write tools/nng_*.list. $1 = oracle
-# dir, $2 = checked-out NNG tree (for the poller/rand/windows variants).
+# Categorise the oracle object sets and write nng_*.list to $4. $1 = OpenSSL
+# oracle dir, $2 = no-TLS oracle dir, $3 = checked-out NNG tree (for the
+# poller/rand/windows variants).
 write_lists() {
-  oracle=$1; tree=$2
-  objs=$(oracle_objects "$oracle" "$tree")
+  tree=$3; out=$4
+  ssl=$(oracle_objects "$1" "$tree")
+  none=$(oracle_objects "$2" "$tree")
+  shared=$(comm -12 <(echo "$ssl") <(echo "$none"))
+  tls=$(comm -23 <(echo "$ssl") <(echo "$none"))
+  notls=$(comm -13 <(echo "$ssl") <(echo "$none"))
+  [ "$tls" = "$TLS_OBJECTS" ] || die "unexpected TLS-only objects:
+$tls"
+  [ "$notls" = "$NOTLS_OBJECTS" ] || die "unexpected no-TLS-only objects:
+$notls"
 
-  common=$(printf '%s\n' "$objs" | grep -v '\$(NNG)/platform/')
-  posix=$(printf '%s\n' "$objs" | grep '\$(NNG)/platform/posix/' | grep -vE 'posix_pollq_|posix_rand_')
-
-  printf "$hdr%s\n" "$common" > "$TOOLS/nng_common.list"
-  printf "$hdr%s\n" "$posix"  > "$TOOLS/nng_posix.list"
+  echo "$shared" | grep -v '\$(NNG)/platform/' | write_list "$out/nng_common.list"
+  echo "$tls" | write_list "$out/nng_tls.list"
+  echo "$notls" | write_list "$out/nng_notls.list"
+  echo "$shared" | grep '\$(NNG)/platform/posix/' | grep -vE 'posix_pollq_|posix_rand_' |
+    write_list "$out/nng_posix.list"
   # Every poller / rand / windows variant in the tree: the POSIX build selects
   # one poller + one rand at configure time; rules exist for all of them.
-  { printf "$hdr"; variant_objects "$tree/src/platform/posix" 'posix_pollq_*.c'; } > "$TOOLS/nng_pollers.list"
-  { printf "$hdr"; variant_objects "$tree/src/platform/posix" 'posix_rand_*.c'; } > "$TOOLS/nng_rand.list"
-  { printf "$hdr"; variant_objects "$tree/src/platform/windows" '*.c'; } > "$TOOLS/nng_windows.list"
+  variant_objects "$tree/src/platform/posix" 'posix_pollq_*.c' | write_list "$out/nng_pollers.list"
+  variant_objects "$tree/src/platform/posix" 'posix_rand_*.c' | write_list "$out/nng_rand.list"
+  variant_objects "$tree/src/platform/windows" '*.c' | write_list "$out/nng_windows.list"
+
+  unknown=$(comm -23 <(echo "$shared" | grep '\$(NNG)/platform/') \
+    <(cat "$out/nng_posix.list" "$out/nng_pollers.list" "$out/nng_rand.list" | sort -u))
+  [ -z "$unknown" ] || die "platform objects not in any list:
+$unknown"
 }
 
-if [ "$VERIFY" -eq 1 ]; then
-  echo "=== Verifying NNG source lists against cmake oracle ($VERSION) ==="
-  get_oracle_dir
-  objs=$(oracle_objects "$NNG_ORACLE_DIR" "$NNG_TREE")
-  always=$( { read_list "$TOOLS/nng_common.list"; read_list "$TOOLS/nng_posix.list"; } | sort -u)
-  variants=$( { read_list "$TOOLS/nng_pollers.list"; read_list "$TOOLS/nng_rand.list"; } | sort -u)
-  allknown=$(printf '%s\n%s\n' "$always" "$variants" | sort -u)
+# Stage a checked-out NNG tree $1 into $2 as it is vendored: pruned, stripped of
+# cmake infrastructure and non-license comments, and patched.
+stage_sources() {
+  STAGE=$2
+  mkdir -p "$STAGE"
+  cp -R "$1/src" "$1/include" "$1/LICENSE.txt" "$STAGE/"
+  # Strip every cmake / autotools artifact: we compile in place.
+  find "$STAGE" -name 'CMakeLists.txt' -delete
+  find "$STAGE" -type d -name cmake -exec rm -rf {} + 2>/dev/null || true
+  find "$STAGE" \( -name '*.cmake' -o -name '*.cmake.in' \) -delete
+  # Drop the sources nanonext does not bundle (mirror of PRUNE_RE).
+  rm -f  "$STAGE/src/nng_legacy.c" "$STAGE/src/core/log.c"
+  rm -rf "$STAGE/src/testing" "$STAGE/src/tools"
+  rm -rf "$STAGE/src/sp/transport/udp" "$STAGE/src/sp/transport/dtls"
+  rm -rf "$STAGE/src/supplemental/tls/mbedtls" "$STAGE/src/supplemental/tls/wolfssl"
+  rm -f  "$STAGE/src/supplemental/websocket/stub.c"
+  find "$STAGE" \( -name '*_test.c' -o -name '*_test.h' \) -delete
+  # The header-only argument parser serves NNG's CLI tools only.
+  rm -f "$STAGE/include/nng/args.h"
+  # Drop stray documentation that rides along in the source tree (README.adoc, ...).
+  find "$STAGE" \( -name '*.adoc' -o -name '*.md' -o -name 'README*' \) -delete
+  find "$STAGE" -type d -empty -delete
 
-  rc=0
-  # (1) Every object the oracle compiles must have a known rule.
-  missing=$(comm -23 <(printf '%s\n' "$objs") <(printf '%s\n' "$allknown"))
-  if [ -n "$missing" ]; then
-    echo "NEW upstream object(s) not in any tools/nng_*.list (add them):"
-    printf '  %s\n' $missing; rc=1
-  fi
-  # (2) Every always-on object must still be compiled upstream.
-  stale=$(comm -23 <(printf '%s\n' "$always") <(printf '%s\n' "$objs"))
-  if [ -n "$stale" ]; then
-    echo "Object in nng_common/nng_posix no longer compiled upstream (remove it):"
-    printf '  %s\n' $stale; rc=1
-  fi
-  # (3) The variant lists must match the variants present upstream exactly.
-  for spec in "pollers:posix:posix_pollq_*.c" "rand:posix:posix_rand_*.c" "windows:windows:*.c"; do
-    name=${spec%%:*}; rest=${spec#*:}; plat=${rest%%:*}; pat=${rest#*:}
-    want=$(variant_objects "$NNG_TREE/src/platform/$plat" "$pat" | sort -u)
-    have=$(read_list "$TOOLS/nng_$name.list" | sort -u)
-    if [ "$want" != "$have" ]; then
-      echo "tools/nng_$name.list differs from the upstream $plat variants:"
-      diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") | sed 's/^/  /'; rc=1
-    fi
+  # Strip non-license comments so the vendored tree carries only the // license
+  # header. Keeps the sources lean and focuses the diff against a fresh upstream
+  # checkout on real code.
+  find "$STAGE" -type f \( -name '*.c' -o -name '*.h' \) | while IFS= read -r f; do
+    perl "$TOOLS/strip_comments.pl" < "$f" > "$f.stripped" && mv "$f.stripped" "$f"
   done
-  # (4) Optional Windows oracle: objects and defines.
-  if [ -n "$NNG_WIN_ORACLE_DIR" ]; then
-    wobjs=$(oracle_objects "$NNG_WIN_ORACLE_DIR" "${NNG_WIN_ORACLE_SRC:-nng}")
-    wlist=$( { read_list "$TOOLS/nng_common.list"; read_list "$TOOLS/nng_windows.list"; } | sort -u)
-    if [ "$wobjs" != "$wlist" ]; then
-      echo "Windows oracle objects differ from nng_common + nng_windows (< lists, > oracle):"
-      diff <(printf '%s\n' "$wlist") <(printf '%s\n' "$wobjs") | sed 's/^/  /'; rc=1
-    fi
-    wdefs=$(oracle_defines "$NNG_WIN_ORACLE_DIR")
-    mdefs=$(sed -nE 's/^NNG_CPPFLAGS = //p' "$PKG_ROOT/src/Makevars.ucrt" | tr ' ' '\n' |
-      grep '^-D' | grep -v '^-DNNG_STATIC_LIB$' | sort -u)
-    if [ "$wdefs" != "$mdefs" ]; then
-      echo "Windows oracle defines differ from src/Makevars.ucrt (< Makevars, > oracle):"
-      diff <(printf '%s\n' "$mdefs") <(printf '%s\n' "$wdefs") | sed 's/^/  /'; rc=1
-    fi
+
+  "$TOOLS/patch_nng.sh" "$STAGE/src"
+}
+
+# compare LABEL EXPECTED ACTUAL
+compare() {
+  if [ "$2" != "$3" ]; then
+    echo "$1 (< package, > oracle):"
+    diff <(echo "$2") <(echo "$3") | sed 's/^/  /'
+    rc=1
   fi
-  [ -n "$WORK" ] && rm -rf "$WORK"
-  [ "$rc" -eq 0 ] && echo "OK: source lists match the oracle." || echo "DRIFT detected."
+}
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+if [ -n "$NNG_ORACLE_DIR" ]; then
+  NNG_TREE="${NNG_ORACLE_SRC:?set NNG_ORACLE_SRC to the configured NNG tree}"
+  : "${NNG_NOTLS_ORACLE_DIR:?set NNG_NOTLS_ORACLE_DIR to the no-TLS oracle build dir}"
+else
+  echo "Cloning NNG ($VERSION) ..."
+  git clone --quiet "$NNG_REPO" "$WORK/nng"
+  git -C "$WORK/nng" checkout --quiet "$VERSION"
+  NNG_TREE=$(cd "$WORK/nng" && pwd -P)
+  NNG_ORACLE_DIR="$WORK/build"
+  NNG_NOTLS_ORACLE_DIR="$WORK/build-notls"
+  echo "Configuring cmake oracles ..."
+  build_oracles "$NNG_TREE" "$NNG_ORACLE_DIR" "$NNG_NOTLS_ORACLE_DIR"
+fi
+
+echo "Staging and patching sources ..."
+stage_sources "$NNG_TREE" "$WORK/stage"
+
+if [ "$VERIFY" -eq 1 ]; then
+  echo "=== Verifying the vendored NNG against $VERSION ==="
+  rc=0
+
+  mkdir "$WORK/tools"
+  write_lists "$NNG_ORACLE_DIR" "$NNG_NOTLS_ORACLE_DIR" "$NNG_TREE" "$WORK/tools"
+  for f in common tls notls posix pollers rand windows; do
+    compare "tools/nng_$f.list differs" "$(cat "$TOOLS/nng_$f.list")" "$(cat "$WORK/tools/nng_$f.list")"
+  done
+
+  compare "OpenSSL build defines differ" \
+    "$(configure_defines NNG_COMMON_DEFS NNG_TLS_DEFS)" \
+    "$(oracle_defines "$NNG_ORACLE_DIR" | grep -vE "$PLATFORM_DEFS_RE")"
+  compare "No-TLS build defines differ" \
+    "$(configure_defines NNG_COMMON_DEFS)" \
+    "$(oracle_defines "$NNG_NOTLS_ORACLE_DIR" | grep -vE "$PLATFORM_DEFS_RE")"
+
+  if [ -n "$NNG_WIN_ORACLE_DIR" ]; then
+    : "${NNG_WIN_NOTLS_ORACLE_DIR:?set NNG_WIN_NOTLS_ORACLE_DIR to the no-TLS Windows oracle build dir}"
+    wtree="${NNG_WIN_ORACLE_SRC:-nng}"
+    for variant in tls notls; do
+      if [ "$variant" = tls ]; then
+        wdir=$NNG_WIN_ORACLE_DIR; wdefs="NNG_COMMON_DEFS NNG_TLS_DEFS NNG_WINDOWS_DEFS"
+      else
+        wdir=$NNG_WIN_NOTLS_ORACLE_DIR; wdefs="NNG_COMMON_DEFS NNG_WINDOWS_DEFS"
+      fi
+      compare "Windows $variant objects differ" \
+        "$(for f in common windows $variant; do read_list "$TOOLS/nng_$f.list"; done | sort -u)" \
+        "$(oracle_objects "$wdir" "$wtree")"
+      compare "Windows $variant defines differ" \
+        "$(configure_defines $wdefs)" "$(oracle_defines "$wdir")"
+    done
+  fi
+
+  if ! diff -r -x '*.o' "$PKG_ROOT/src/nng" "$WORK/stage"; then
+    echo "src/nng differs from the patched upstream sources."; rc=1
+  fi
+  sh "$TOOLS/generate_makevars.sh" "$WORK/Makevars.in" > /dev/null
+  compare "src/Makevars.in is out of date" "$(cat "$PKG_ROOT/src/Makevars.in")" "$(cat "$WORK/Makevars.in")"
+
+  [ "$rc" -eq 0 ] && echo "OK: sources, lists, defines and Makevars.in match." || echo "DRIFT detected."
   exit $rc
 fi
 
-# --- Full refresh -----------------------------------------------------------
-WORK=$(mktemp -d)
-echo "Cloning NNG ($VERSION) ..."
-git clone --quiet "$NNG_REPO" "$WORK/nng"
-git -C "$WORK/nng" checkout --quiet "$VERSION"
-NNG_TREE=$(cd "$WORK/nng" && pwd -P)
-echo "Building cmake oracle (for source-list derivation) ..."
-build_oracle "$NNG_TREE" "$WORK/build"
-
-echo "Staging sources (stripping cmake / build infrastructure) ..."
-STAGE="$WORK/stage"
-mkdir -p "$STAGE"
-cp -R "$WORK/nng/src" "$STAGE/"
-cp -R "$WORK/nng/include" "$STAGE/"
-cp "$WORK/nng/LICENSE.txt" "$STAGE/" 2>/dev/null || true
-# Strip every cmake / autotools artifact: we compile in place.
-find "$STAGE" -name 'CMakeLists.txt' -delete
-find "$STAGE" -type d -name cmake -exec rm -rf {} + 2>/dev/null || true
-find "$STAGE" \( -name '*.cmake' -o -name '*.cmake.in' \) -delete 2>/dev/null || true
-# Drop the sources nanonext does not bundle (mirror of PRUNE_RE).
-rm -f  "$STAGE/src/nng_legacy.c" "$STAGE/src/core/log.c"
-rm -rf "$STAGE/src/testing" "$STAGE/src/tools"
-rm -rf "$STAGE/src/sp/transport/udp" "$STAGE/src/sp/transport/dtls"
-rm -rf "$STAGE/src/supplemental/tls/openssl" "$STAGE/src/supplemental/tls/wolfssl"
-rm -f  "$STAGE/src/supplemental/tls/tls_stubs.c" "$STAGE/src/supplemental/websocket/stub.c"
-find "$STAGE" \( -name '*_test.c' -o -name '*_test.h' \) -delete
-# The header-only argument parser serves NNG's CLI tools only.
-rm -f "$STAGE/include/nng/args.h"
-# Drop stray documentation that rides along in the source tree (README.adoc, ...).
-find "$STAGE" \( -name '*.adoc' -o -name '*.md' -o -name 'README*' \) -delete
-
-# Strip non-license comments so the vendored tree carries only the // license
-# header. Keeps the sources lean and focuses the diff against a fresh upstream
-# checkout on real code.
-echo "Stripping non-license comments ..."
-find "$STAGE" -type f \( -name '*.c' -o -name '*.h' \) | while IFS= read -r f; do
-  perl "$TOOLS/strip_comments.pl" < "$f" > "$f.stripped" && mv "$f.stripped" "$f"
-done
-
 echo "Replacing src/nng ..."
 rm -rf "$PKG_ROOT/src/nng"
-mkdir -p "$PKG_ROOT/src/nng"
-cp -R "$STAGE/." "$PKG_ROOT/src/nng/"
+cp -R "$WORK/stage" "$PKG_ROOT/src/nng"
 
-echo "Applying patches ..."
-"$TOOLS/patch_nng.sh" "$PKG_ROOT/src/nng/src"
-
-echo "Regenerating source lists + Makevars ..."
-write_lists "$WORK/build" "$NNG_TREE"
+echo "Regenerating source lists + Makevars.in ..."
+write_lists "$NNG_ORACLE_DIR" "$NNG_NOTLS_ORACLE_DIR" "$NNG_TREE" "$TOOLS"
 sh "$TOOLS/generate_makevars.sh"
 
-rm -rf "$WORK"
 echo "=== NNG update complete ($VERSION) ==="
