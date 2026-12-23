@@ -172,7 +172,7 @@ static int nano_san_add(GENERAL_NAMES *san, const char *cn) {
   if (value == NULL) {
     type = GEN_DNS;
     value = ASN1_IA5STRING_new();
-    if (value == NULL || !ASN1_STRING_set(value, cn, -1)) {
+    if (value == NULL || !ASN1_OCTET_STRING_set(value, (const unsigned char *) cn, (int) strlen(cn))) {
       ASN1_STRING_free(value);
       GENERAL_NAME_free(gen);
       return 0;
