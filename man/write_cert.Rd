@@ -25,6 +25,11 @@ pair for use with authenticated, encrypted TLS communications.
 \details{
 Note that it can take a second or two for the key and certificate to be
 generated.
+
+The certificate includes \code{cn} as its subject alternative name: an IP address
+if \code{cn} is an IPv4 or IPv6 address, or else a DNS name. Certificates generated
+by earlier versions do not have this, and those for an IP address must be generated
+again, as authenticated connections to that address will otherwise fail.
 }
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}

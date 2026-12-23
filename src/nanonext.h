@@ -63,20 +63,15 @@ typedef struct nano_handle_s {
 #endif
 
 #ifdef NANONEXT_TLS
-#include <mbedtls/version.h>
-#include <mbedtls/platform.h>
-#include <mbedtls/pk.h>
-#include <mbedtls/rsa.h>
-#include <mbedtls/x509_crt.h>
-#include <mbedtls/x509_csr.h>
-#include <mbedtls/entropy.h>
-#include <mbedtls/ctr_drbg.h>
-#include <mbedtls/md.h>
-#include <mbedtls/error.h>
-#ifdef MBEDTLS_PSA_CRYPTO_C
-#include <psa/crypto.h>
+#include <stdio.h>
+#include <string.h>
+#ifndef NANONEXT_NO_TLS
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/x509v3.h>
 #endif
-#include <errno.h>
 #endif
 
 #include <inttypes.h>
@@ -604,7 +599,7 @@ SEXP rnng_strerror(SEXP);
 SEXP rnng_test_hook(SEXP, SEXP, SEXP);
 SEXP rnng_subscribe(SEXP, SEXP, SEXP);
 SEXP rnng_suspend_interrupts(SEXP);
-SEXP rnng_tls_config(SEXP, SEXP, SEXP, SEXP);
+SEXP rnng_tls_config(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP rnng_traverse_precious(void);
 SEXP rnng_unresolved(SEXP);
 SEXP rnng_unresolved2(SEXP);

@@ -7,7 +7,7 @@
 random(n = 1L, convert = TRUE)
 }
 \arguments{
-\item{n}{[default 1L] integer random bytes to generate (from 0 to 1024),
+\item{n}{[default 1L] integer random bytes to generate (from 1 to 1024),
 coerced to integer if required. If a vector, the first element is taken.}
 
 \item{convert}{[default TRUE] logical \code{FALSE} to return a raw vector, or
@@ -20,13 +20,8 @@ characters, depending on the value of \code{convert} supplied.
 \description{
 Strictly not for use in statistical analysis. Non-reproducible and with
 unknown statistical properties. Provides an alternative source of randomness
-from the Mbed TLS library for purposes such as cryptographic key generation.
-Mbed TLS uses a block-cipher in counter mode operation, as defined in
-NIST SP800-90A: \emph{Recommendation for Random Number Generation Using
-Deterministic Random Bit Generators}. The implementation uses AES-256 as the
-underlying block cipher, with a derivation function, and an entropy collector
-combining entropy from multiple sources including at least one strong entropy
-source.
+for purposes such as cryptographic key generation, drawn from the operating
+system's cryptographically secure random number generator.
 }
 \note{
 Results obtained are independent of and do not alter the state of R's

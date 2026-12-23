@@ -17,24 +17,26 @@ jobs:
   R-CMD-check:
     runs-on: ${{ matrix.config.os }}
 
-    name: ${{ matrix.config.os }} (${{ matrix.config.r }})
+    name: ${{ matrix.config.os }} (${{ matrix.config.r }}, ${{ matrix.config.tls }})
 
     strategy:
       fail-fast: false
       matrix:
         config:
-          - {os: ubuntu-26.04-arm, r: 'devel', http-user-agent: 'release'}
-          - {os: ubuntu-latest,    r: 'release'}
-          - {os: ubuntu-22.04,     r: 'oldrel-3'}
-          - {os: macOS-latest,     r: 'release'}
-          - {os: macOS-latest,   r: 'oldrel-2'}
-          - {os: windows-latest,   r: 'release'}
-          # Minimum supported R version, using Rtools42
-          - {os: windows-latest,   r: '4.2'}
+          - {os: ubuntu-26.04-arm, r: 'devel',    tls: 'OpenSSL 3', http-user-agent: 'release'}
+          - {os: ubuntu-latest,    r: 'release',  tls: 'OpenSSL 3'}
+          # System OpenSSL is older than 3.5
+          - {os: ubuntu-22.04,     r: 'oldrel-3', tls: 'none'}
+          - {os: macOS-latest,     r: 'release',  tls: 'OpenSSL 4'}
+          - {os: macOS-latest,     r: 'oldrel-2', tls: 'OpenSSL 3'}
+          - {os: windows-latest,   r: 'release',  tls: 'OpenSSL 3'}
+          # Minimum supported R version, using Rtools42 (OpenSSL 1.1.1)
+          - {os: windows-latest,   r: '4.2',      tls: 'none'}
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
+      NANONEXT_EXPECT_TLS: ${{ matrix.config.tls }}
 
     steps:
       - uses: actions/checkout@v6
@@ -50,6 +52,19 @@ jobs:
         with:
           extra-packages: any::rcmdcheck
           needs: check
+
+      - name: Install OpenSSL (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Select OpenSSL (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          formula="openssl@${NANONEXT_EXPECT_TLS#OpenSSL }"
+          brew list "$formula" > /dev/null 2>&1 || brew install "$formula"
+          prefix="$(brew --prefix "$formula")"
+          echo "INCLUDE_DIR=$prefix/include" >> "$GITHUB_ENV"
+          echo "LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
 
       - uses: r-lib/actions/check-r-package@v2
         with:

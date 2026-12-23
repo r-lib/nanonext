@@ -53,3 +53,30 @@ snapshot_transform <- function(x) {
   x <- gsub("\\", "/", x, fixed = TRUE)
   gsub("<tempdir>/file[[:xdigit:]]+", "<tempfile>", x)
 }
+
+skip_if_no_tls <- function() {
+  skip_if(nng_version()[2L] == "none (built without TLS)", "Built without TLS")
+}
+
+# credentials in fixtures/tls, concatenated into a single PEM string
+tls_pem <- function(...) {
+  files <- test_path("fixtures", "tls", c(...))
+  paste0(unlist(lapply(files, readLines)), "\n", collapse = "")
+}
+
+# whether a message crosses a TLS connection between the two configurations
+tls_connects <- function(server, client, url = "tls+tcp://127.0.0.1:0", host = NULL) {
+  listener <- socket("pair", listen = url, tls = server)
+  on.exit(close(listener))
+  dialer <- socket("pair")
+  on.exit(close(dialer), add = TRUE)
+  target <- listener$listener[[1L]]$url
+  if (!is.null(host)) {
+    target <- sub("//[^/]*:", sprintf("//%s:", host), target)
+  }
+  if (dial(dialer, url = target, tls = client, autostart = NA, fail = "none") != 0L) {
+    return(FALSE)
+  }
+  send(dialer, "hello", mode = "raw", block = 5000L)
+  identical(recv(listener, mode = "character", block = 5000L), "hello")
+}

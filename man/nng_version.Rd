@@ -7,11 +7,12 @@
 nng_version()
 }
 \value{
-A character vector of length 2.
+A character vector of length 2: the NNG version, and the version of
+OpenSSL, or \code{"none (built without TLS)"} if the package was built without
+TLS support.
 }
 \description{
-Returns the versions of the 'libnng' and 'libmbedtls' libraries used by the
-package.
+Returns the versions of the 'libnng' and TLS libraries used by the package.
 }
 \examples{
 nng_version()

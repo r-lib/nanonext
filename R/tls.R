@@ -46,6 +46,10 @@
 #'   is validated if presented by the peer, but the session allowed to proceed
 #'   otherwise. If neither `client` nor `server` are supplied, then no
 #'   authentication is performed and this argument has no effect.
+#' @param version \[default c("1.2", "1.3")\] character TLS protocol versions to
+#'   allow. By default, the highest version supported by both peers is
+#'   negotiated. Specify `"1.2"` or `"1.3"` to require that exact version. TLS 1.0
+#'   and 1.1 are not available.
 #'
 #' @return A 'tlsConfig' object.
 #'
@@ -54,13 +58,28 @@
 #' tls
 #' ncurl("https://postman-echo.com/get", timeout = 1000L, tls = tls)
 #'
+#' # require TLS 1.3
+#' tls_config(version = "1.3")
+#'
 #' # client TLS configuration for public internet HTTPS on Linux
 #' # tls <- tls_config(client = "/etc/ssl/certs/ca-certificates.crt")
 #'
 #' @export
 #'
-tls_config <- function(client = NULL, server = NULL, pass = NULL, auth = is.null(server)) {
-  .Call(rnng_tls_config, client, server, pass, auth)
+tls_config <- function(
+  client = NULL,
+  server = NULL,
+  pass = NULL,
+  auth = is.null(server),
+  version = c("1.2", "1.3")
+) {
+  minor <- match(version, c("1.2", "1.3")) + 1L
+  if (
+    !is.character(version) || !length(minor) || anyNA(minor) || is.unsorted(minor, strictly = TRUE)
+  ) {
+    stop("`version` must be \"1.2\", \"1.3\", or c(\"1.2\", \"1.3\")")
+  }
+  .Call(rnng_tls_config, client, server, pass, auth, minor)
 }
 
 # nanonext - Key Gen and Certificates ------------------------------------------
@@ -72,6 +91,11 @@ tls_config <- function(client = NULL, server = NULL, pass = NULL, auth = is.null
 #'
 #' Note that it can take a second or two for the key and certificate to be
 #' generated.
+#'
+#' The certificate includes `cn` as its subject alternative name: an IP address
+#' if `cn` is an IPv4 or IPv6 address, or else a DNS name. Certificates generated
+#' by earlier versions do not have this, and those for an IP address must be generated
+#' again, as authenticated connections to that address will otherwise fail.
 #'
 #' @param cn \[default '127.0.0.1'\] character issuer common name (CN) for the
 #'   certificate. This can be either a hostname or an IP address, but must match
