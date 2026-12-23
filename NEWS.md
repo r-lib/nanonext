@@ -57,6 +57,8 @@ HTTP:
 * `reply()` now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.
 * Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks @ColinFay, #376).
 * Fixes a crash or error when an `http_server()` is garbage collected with WebSocket or streaming connections still open.
+* Fixes a crash when an `http_server()` is closed, or its client disconnects, before the `on_request` callback of a streaming connection has run.
+* Fixes `http_server()` keeping an 'https://' connection open, until the server is closed, if the client disconnects before the handler responds.
 * Fixes a crash when nanonext objects are garbage collected in a forked process, e.g. using `parallel::mclapply()` (thanks @jangorecki, #367).
 
 # nanonext 1.10.4

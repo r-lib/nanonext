@@ -639,16 +639,49 @@ patch_perl supplemental/http/http_client.c '
 '
 
 # ---------------------------------------------------------------------------
-echo "7. TLS send cancellation ..."
+echo "7. TLS cancellation ..."
 
-# A cancelled head-of-queue aio is connection-fatal upstream: its transport
-# aio is aborted and the error fails every queued aio. During the handshake the
-# send waits on the transport receive with the transport send idle, where the
-# abort is a no-op, so the cancellation never takes effect.
+# Cancelling the head-of-queue aio is connection-fatal upstream, but only takes
+# effect once an abort of the transport aio does. That abort is lost when the
+# transport aio is idle (a send during the handshake waits on the receive), or
+# has completed with its callback still to run. If the callback then finds no
+# application data, e.g. a TLS 1.3 session ticket, the cancelled aio never
+# completes. Fail the connection and its queued aios directly instead.
 patch_perl supplemental/tls/tls_common.c '
-  s/(\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n)(?!\t\tnni_aio_abort\(&conn->bio_recv, rv\);)/$1\t\tnni_aio_abort(&conn->bio_recv, rv);\n/;
+  s~(\ntls_cancel\(nni_aio \*aio, void \*arg, nng_err rv\)\n)\{.*?\n\}\n~$1\{
+	nni_tls_conn *conn = arg;
+	nni_mtx_lock(&conn->lock);
+	if (aio == nni_list_first(&conn->recv_queue) ||
+	    aio == nni_list_first(&conn->send_queue)) {
+		nni_mtx_lock(&conn->bio_lock);
+		tls_bio_error(conn, rv);
+		nni_mtx_unlock(&conn->bio_lock);
+		while (((aio = nni_list_first(&conn->send_queue)) != NULL) ||
+		    ((aio = nni_list_first(&conn->recv_queue)) != NULL)) {
+			nni_aio_list_remove(aio);
+			nni_aio_finish_error(aio, rv);
+		}
+	} else if (nni_aio_list_active(aio)) {
+		nni_aio_list_remove(aio);
+		nni_aio_finish_error(aio, rv);
+	}
+	nni_mtx_unlock(&conn->lock);
+\}
+~s;
 ' '
-  /\} else if \(aio == nni_list_first\(&conn->send_queue\)\) \{\n\t\tnni_aio_abort\(&conn->bio_send, rv\);\n\t\tnni_aio_abort\(&conn->bio_recv, rv\);\n\t\} else if \(nni_aio_list_active\(aio\)\) \{/
+  /\ntls_cancel\(nni_aio \*aio, void \*arg, nng_err rv\)\n\{[^}]*tls_bio_error\(conn, rv\);\n\t\tnni_mtx_unlock\(&conn->bio_lock\);\n\t\twhile/ &&
+  (() = /\btls_cancel\(/g) == 1 && /\ntls_bio_error\(nni_tls_conn \*conn, nng_err rv\)\n\{\n\tif \(!conn->bio_closed\) \{\n\t\tconn->bio_closed = true;/
+'
+
+# Likewise, an operation started after the transport has failed (e.g. reading the
+# next request once the peer has gone) would wait for an event that never comes,
+# leaking the connection. Report the transport error instead of waiting.
+patch_perl supplemental/tls/tls_common.c '
+  s~(\nstatic void\ntls_do_recv\(nni_tls_conn \*conn\)\n\{\n)~\nstatic nng_err\ntls_would_block(nni_tls_conn *conn)\n{\n\tnng_err rv;\n\tnni_mtx_lock(&conn->bio_lock);\n\trv = conn->bio_closed ? conn->bio_err : NNG_EAGAIN;\n\tnni_mtx_unlock(&conn->bio_lock);\n\treturn (rv);\n}\n$1~ unless /\ntls_would_block\(/;
+  s~(rv = nni_tls_conn_ops->(?:recv|send)\(\(void \*\) \(conn \+ 1\), buf, &len\);\n\t\tif \(rv == NNG_EAGAIN)\) \{~$1 &&\n\t\t    (rv = tls_would_block(conn)) == NNG_EAGAIN) {~g;
+' '
+  /\ntls_would_block\(nni_tls_conn \*conn\)\n\{/ &&
+  (() = /if \(rv == NNG_EAGAIN &&\n\t\t    \(rv = tls_would_block\(conn\)\) == NNG_EAGAIN\) \{\n\t\t\treturn;/g) == 2
 '
 
 # ---------------------------------------------------------------------------
