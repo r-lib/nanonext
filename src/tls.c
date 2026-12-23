@@ -302,6 +302,57 @@ static nng_tls_version nano_tls_version(const int minor) {
   return minor == 2 ? NNG_TLS_1_2 : NNG_TLS_1_3;
 }
 
+static char *nano_tls_private_key(char *pem) {
+
+  char *begin = pem;
+  while ((begin = strstr(begin, "-----BEGIN ")) != NULL) {
+    char *eol = strchr(begin, '\n');
+    char *key = strstr(begin, "PRIVATE KEY-----");
+    if (key != NULL && (eol == NULL || key < eol))
+      return begin;
+    begin += 11;
+  }
+  return NULL;
+
+}
+
+static int nano_tls_cert_key_file(nng_tls_config *cfg, const char *path, const char *pss) {
+
+  // Preserve Mbed TLS compatibility for whitespace before PEM delimiters
+  int xc = nng_tls_config_cert_key_file(cfg, path, pss);
+  if (xc != NNG_ECRYPTO)
+    return xc;
+
+  FILE *stream = fopen(path, "rb");
+  long len;
+  if (stream == NULL)
+    return xc;
+  if (fseek(stream, 0, SEEK_END) || (len = ftell(stream)) <= 0 || fseek(stream, 0, SEEK_SET)) {
+    fclose(stream);
+    return xc;
+  }
+
+  const size_t sz = (size_t) len;
+  char *pem = malloc(sz + 1);
+  if (pem == NULL) {
+    fclose(stream);
+    return NNG_ENOMEM;
+  }
+  if (fread(pem, 1, sz, stream) != sz) {
+    free(pem);
+    fclose(stream);
+    return xc;
+  }
+  fclose(stream);
+  pem[sz] = '\0';
+
+  char *key = nano_tls_private_key(pem);
+  xc = nng_tls_config_own_cert(cfg, pem, key == NULL ? pem : key, pss);
+  free(pem);
+  return xc;
+
+}
+
 SEXP rnng_tls_config(SEXP client, SEXP server, SEXP pass, SEXP auth, SEXP version) {
 
   const nng_tls_auth_mode mod = NANO_INTEGER(auth) ? NNG_TLS_AUTH_MODE_REQUIRED : NNG_TLS_AUTH_MODE_OPTIONAL;
@@ -343,7 +394,7 @@ SEXP rnng_tls_config(SEXP client, SEXP server, SEXP pass, SEXP auth, SEXP versio
         goto fail;
     } else {
       file = R_ExpandFileName(file);
-      if ((xc = nng_tls_config_cert_key_file(cfg, file, pss)))
+      if ((xc = nano_tls_cert_key_file(cfg, file, pss)))
         goto fail;
     }
 

@@ -148,6 +148,19 @@ test_that("the full certificate chain is sent", {
   expect_true(tls_connects(tls_config(server = file), root_client()))
 })
 
+test_that("certificate bundles written with cat() are accepted", {
+  skip_if_no_tls()
+  cert <- write_cert(cn = "127.0.0.1")
+  file <- tempfile()
+  defer(unlink(file))
+  cat(cert$server, file = file)
+  expect_true(tls_connects(tls_config(server = file), tls_config(client = cert$client)))
+
+  credentials <- c(tls_pem("leaf.crt"), tls_pem("leaf-encrypted.key"))
+  cat(credentials, file = file)
+  expect_true(tls_connects(tls_config(server = file, pass = "secret"), root_client()))
+})
+
 test_that("optional authentication continues when verification fails", {
   skip_if_no_tls()
   wrong_host <- c(tls_pem("leaf-wrong-host.crt"), tls_pem("leaf.key"))
