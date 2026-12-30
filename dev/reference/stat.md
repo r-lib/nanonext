@@ -40,7 +40,8 @@ The following stats may be requested for a Socket:
 
 - 'id' - numeric id of the socket.
 
-- 'name' - character socket name.
+- 'name' - character socket name. Deprecated: keep track of names in R
+  instead.
 
 - 'protocol' - character protocol type e.g. 'bus'.
 

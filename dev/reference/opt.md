@@ -147,10 +147,12 @@ special option:
 
 - 'socket-name' (type 'string')
 
-  This is the socket name. By default this is a string corresponding to
-  the value of the socket. The string must fit within 64-bytes,
-  including the terminating NUL byte. The value is intended for
-  application use, and is not used for anything in the library itself.
+  Deprecated: this option will be removed in a future major release.
+  Keep track of names in R instead. This is the socket name. By default
+  this is a string corresponding to the value of the socket. The string
+  must fit within 64-bytes, including the terminating NUL byte. The
+  value is intended for application use, and is not used for anything in
+  the library itself.
 
 - 'url' (type 'string')
 
@@ -238,14 +240,17 @@ special option:
   Second, it can be used to keep connection table entries in NAT and
   other middleware from expiring due to lack of activity.
 
+- 'bound-port' (type 'int')
+
+  (TCP, TLS and WebSocket transports) Local TCP port number. This
+  read-only option is used on a listener after starting it with a
+  wildcard (0) local port to determine the actual ephemeral port that
+  was selected and bound.
+
 - 'tcp-bound-port' (type 'int')
 
-  (TCP transport) Local TCP port number. This is used on a listener, and
-  is intended to be used after starting the listener in combination with
-  a wildcard (0) local port. This determines the actual ephemeral port
-  that was selected and bound. The value is provided as an integer, but
-  only the low order 16 bits will be set, and is in native byte order
-  for convenience.
+  Deprecated: this alias of 'bound-port' will be removed in a future
+  major release.
 
 - 'ws:request-headers' (type 'string')
 

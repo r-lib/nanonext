@@ -98,7 +98,11 @@ to nanonext located in /tmp.</p></li>
 <li><p>On Windows, all names are prefixed by \.\ pipe\ and do not reside in
 the normal file system - the required prefix is added automatically by NNG,
 so a URL of the form ipc://nanonext is fine.</p></li>
-</ul><p><em>UNIX Aliases</em></p>
+</ul><p><em>Windows Named Pipes</em></p>
+<p><strong>[URI, winpipe://]</strong> On Windows, the winpipe:// scheme explicitly selects
+named pipes and is an alias for ipc://. Use winpipe:// for forward
+compatibility with NNG 2, where ipc:// may instead select UNIX domain sockets.</p>
+<p><em>UNIX Aliases</em></p>
 <p><strong>[URI, unix://]</strong> The unix:// scheme is an alias for ipc:// and can be
 used inter-changeably, but only on POSIX systems. The purpose of this scheme
 is to support a future transport making use of AF_UNIX on Windows systems, at

@@ -118,7 +118,7 @@ The following communications transports may be used:
 - Inproc (in-process) - url: 'inproc://'
 
 - IPC (inter-process communications) - url: 'ipc://' (or 'abstract://'
-  on Linux)
+  on Linux, 'winpipe://' on Windows)
 
 - TCP and TLS over TCP - url: 'tcp://' and 'tls+tcp://'
 

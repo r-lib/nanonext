@@ -176,10 +176,11 @@ on Windows, and similar functions.</p></li>
 read or write to the returned file descriptor, but it is suitable for use
 with poll(), select(), or WSAPoll() on Windows, and similar functions.</p></li>
 <li><p>'socket-name' (type 'string')</p>
-<p>This is the socket name. By default this is a string corresponding to the
-value of the socket. The string must fit within 64-bytes, including the
-terminating NUL byte. The value is intended for application use, and is not
-used for anything in the library itself.</p></li>
+<p>Deprecated: this option will be removed in a future major release. Keep
+track of names in R instead. This is the socket name. By default this is a
+string corresponding to the value of the socket. The string must fit within
+64-bytes, including the terminating NUL byte. The value is intended for
+application use, and is not used for anything in the library itself.</p></li>
 <li><p>'url' (type 'string')</p>
 <p>This read-only option is used on a listener or dialer to obtain the URL
 with which it was configured.</p></li>
@@ -251,12 +252,13 @@ configured. This option has two purposes. First, it can be used to detect
 dead peers on an otherwise quiescent network. Second, it can be used to
 keep connection table entries in NAT and other middleware from expiring due
 to lack of activity.</p></li>
+<li><p>'bound-port' (type 'int')</p>
+<p>(TCP, TLS and WebSocket transports) Local TCP port number. This read-only
+option is used on a listener after starting it with a wildcard (0) local
+port to determine the actual ephemeral port that was selected and bound.</p></li>
 <li><p>'tcp-bound-port' (type 'int')</p>
-<p>(TCP transport) Local TCP port number. This is used on a listener, and is
-intended to be used after starting the listener in combination with a
-wildcard (0) local port. This determines the actual ephemeral port that was
-selected and bound. The value is provided as an integer, but only the low
-order 16 bits will be set, and is in native byte order for convenience.</p></li>
+<p>Deprecated: this alias of 'bound-port' will be removed in a future major
+release.</p></li>
 <li><p>'ws:request-headers' (type 'string')</p>
 <p>(WebSocket transport) Concatenation of multiple lines terminated by CRLF
 sequences, that can be used to add further headers to the HTTP request sent
