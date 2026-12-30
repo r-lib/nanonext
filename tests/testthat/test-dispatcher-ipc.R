@@ -13,7 +13,7 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
     defer(do.call(RNGkind, as.list(kind)), env)
   }
   if (.Platform$OS.type == "windows") {
-    disp_poly_url <- sprintf("ipc://nanonext-dpoly-%d", Sys.getpid())
+    disp_poly_url <- sprintf("winpipe://nanonext-dpoly-%d", Sys.getpid())
   } else {
     disp_poly_url <- sprintf("ipc://%s", tempfile())
   }
@@ -29,6 +29,7 @@ test_that("IPC and TLS dispatchers route, cancel, queue, and stop cleanly", {
   disp <- .dispatcher_start(disp_poly_url, disp_inproc_url, NULL, NULL, stream, NULL, cvar)
   local_dispatcher_stop(disp)
   expect_type(disp, "externalptr")
+  expect_identical(attr(disp, "url"), disp_poly_url)
   daemon <- socket("poly", dial = disp_poly_url)
   local_daemon_reap(daemon)
   .dispatcher_wait(disp, 1L)

@@ -39,9 +39,37 @@ SEXP rnng_sleep(SEXP msec) {
 
 }
 
+static int nano_is_winpipe_url(const char *url) {
+
+  return !strncmp(url, "winpipe://", 10);
+
+}
+
+static const char *nano_winpipe_as_ipc(const char *url) {
+
+  const size_t sz = strlen(url) - 3;
+  char *out = R_alloc(sz, 1);
+  snprintf(out, sz, "ipc://%s", url + 10);
+  return out;
+
+}
+
+// NNG 1 expects ipc:// for Windows named pipes; keep winpipe:// at the R boundary
+const char *nano_compat_url(const char *url) {
+
+#ifdef _WIN32
+  if (nano_is_winpipe_url(url))
+    return nano_winpipe_as_ipc(url);
+#endif
+  return url;
+
+}
+
 SEXP rnng_url_parse(SEXP url) {
 
-  const char *up = CHAR(STRING_ELT(url, 0));
+  const char *raw = CHAR(STRING_ELT(url, 0));
+  const int winpipe = nano_is_winpipe_url(raw);
+  const char *up = winpipe ? nano_winpipe_as_ipc(raw) : raw;
   nng_url *urlp;
 
   const int xc = nng_url_parse(&urlp, up);
@@ -49,10 +77,11 @@ SEXP rnng_url_parse(SEXP url) {
     ERROR_OUT(xc);
 
   SEXP out;
+  const char *scheme = winpipe ? "winpipe" : urlp->u_scheme;
   const char *names[] = {"scheme", "userinfo", "hostname", "port", "path",
                          "query", "fragment", ""};
   PROTECT(out = Rf_mkNamed(STRSXP, names));
-  SET_STRING_ELT(out, 0, Rf_mkChar(urlp->u_scheme == NULL ? "" : urlp->u_scheme));
+  SET_STRING_ELT(out, 0, Rf_mkChar(scheme == NULL ? "" : scheme));
   SET_STRING_ELT(out, 1, Rf_mkChar(urlp->u_userinfo == NULL ? "" : urlp->u_userinfo));
   SET_STRING_ELT(out, 2, Rf_mkChar(urlp->u_hostname == NULL ? "" : urlp->u_hostname));
   SET_STRING_ELT(out, 3, Rf_mkChar(urlp->u_port == NULL ? "" : urlp->u_port));
@@ -157,6 +186,12 @@ SEXP rnng_is_error_value(SEXP x) {
 
 // options ---------------------------------------------------------------------
 
+static const char *nano_listener_opt(const char *op) {
+
+  return !strcmp(op, "bound-port") ? NNG_OPT_TCP_BOUND_PORT : op;
+
+}
+
 SEXP rnng_set_opt(SEXP object, SEXP opt, SEXP value) {
 
   const char *op = CHAR(STRING_ELT(opt, 0));
@@ -256,6 +291,7 @@ SEXP rnng_set_opt(SEXP object, SEXP opt, SEXP value) {
   } else if (!NANO_PTR_CHECK(object, nano_ListenerSymbol)) {
 
     nng_listener *list = (nng_listener *) NANO_PTR(object);
+    op = nano_listener_opt(op);
     switch (typ) {
     case NILSXP:
       xc = nng_listener_set(*list, op, NULL, 0);
@@ -356,6 +392,17 @@ SEXP rnng_get_opt(SEXP object, SEXP opt) {
   int xc, typ;
   nano_opt optval;
 
+#ifdef _WIN32
+  SEXP compat_url = R_NilValue;
+  if (!strcmp(op, "url") &&
+      (!NANO_PTR_CHECK(object, nano_ListenerSymbol) || !NANO_PTR_CHECK(object, nano_DialerSymbol))) {
+    SEXP url = Rf_getAttrib(object, nano_UrlSymbol);
+    if (TYPEOF(url) == STRSXP && Rf_xlength(url) == 1 &&
+        nano_is_winpipe_url(CHAR(STRING_ELT(url, 0))))
+      compat_url = url;
+  }
+#endif
+
   if (!NANO_PTR_CHECK(object, nano_SocketSymbol)) {
 
     nng_socket *sock = (nng_socket *) NANO_PTR(object);
@@ -413,6 +460,7 @@ SEXP rnng_get_opt(SEXP object, SEXP opt) {
   } else if (!NANO_PTR_CHECK(object, nano_ListenerSymbol)) {
 
     nng_listener *list = (nng_listener *) NANO_PTR(object);
+    op = nano_listener_opt(op);
     for (;;) {
       xc = nng_listener_get_string(*list, op, &optval.str);
       if (xc == 0) { typ = 1; break; }
@@ -452,6 +500,13 @@ SEXP rnng_get_opt(SEXP object, SEXP opt) {
 
   if (xc)
     ERROR_OUT(xc);
+
+#ifdef _WIN32
+  if (compat_url != R_NilValue) {
+    nng_strfree(optval.str);
+    return Rf_mkString(CHAR(STRING_ELT(compat_url, 0)));
+  }
+#endif
 
   switch (typ) {
   case 1:

@@ -1,5 +1,10 @@
 # nanonext (development version)
 
+#### NNG 2 Compatibility
+
+* Adds NNG 2-compatible 'winpipe://' URLs on Windows and the 'bound-port' listener option.
+* Deprecates 'tcp-bound-port' and socket names.
+
 #### Updates
 
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.

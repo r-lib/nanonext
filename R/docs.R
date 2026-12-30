@@ -170,6 +170,12 @@ NULL
 #'   so a URL of the form ipc://nanonext is fine.
 #' }
 #'
+#' *Windows Named Pipes*
+#'
+#' **\[URI, winpipe://\]** On Windows, the winpipe:// scheme explicitly selects
+#' named pipes and is an alias for ipc://. Use winpipe:// for forward
+#' compatibility with NNG 2, where ipc:// may instead select UNIX domain sockets.
+#'
 #' *UNIX Aliases*
 #'
 #' **\[URI, unix://\]** The unix:// scheme is an alias for ipc:// and can be
