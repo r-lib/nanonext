@@ -248,3 +248,14 @@ test_that("monitors grow beyond their initial buffer and drain events", {
   expect_identical(read_monitor(mon), -added)
   expect_null(read_monitor(mon))
 })
+
+test_that("bound-port aliases the legacy listener option", {
+  sock <- socket("pair", listen = "tcp://127.0.0.1:0")
+  local_reap(sock)
+  listener <- sock$listener[[1L]]
+  port <- opt(listener, "tcp-bound-port")
+  expect_type(port, "integer")
+  expect_true(port > 0L)
+  expect_identical(opt(listener, "bound-port"), port)
+  expect_match(attr(listener, "url"), sprintf(":%d$", port))
+})

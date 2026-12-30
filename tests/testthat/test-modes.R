@@ -32,3 +32,48 @@ test_that("synchronous dialing completes before socket closure", {
   expect_equal(as.integer(close(s_sync)), 0L)
   expect_equal(as.integer(close(s_sync1)), 0L)
 })
+
+test_that("winpipe URLs parse with IPC semantics", {
+  expect_identical(
+    parse_url("winpipe://nanonext"),
+    c(
+      scheme = "winpipe",
+      userinfo = "",
+      hostname = "",
+      port = "",
+      path = "nanonext",
+      query = "",
+      fragment = ""
+    )
+  )
+})
+
+test_that("winpipe URLs alias IPC named pipes on Windows", {
+  if (.Platform$OS.type != "windows") {
+    sock <- socket("pair")
+    local_reap(sock)
+    expect_true(is_error_value(listen(sock, "winpipe://nanonext", fail = "none")))
+    skip("named pipes are Windows only")
+  }
+  for (schemes in list(
+    c("ipc", "ipc"),
+    c("ipc", "winpipe"),
+    c("winpipe", "ipc"),
+    c("winpipe", "winpipe")
+  )) {
+    name <- sprintf("nanonext-pipe-%s", random(8))
+    s1 <- socket("pair", listen = sprintf("%s://%s", schemes[1L], name))
+    local_reap(s1)
+    s2 <- socket("pair")
+    local_reap(s2)
+    expect_equal(dial(s2, sprintf("%s://%s", schemes[2L], name), autostart = NA), 0L)
+    expect_identical(attr(s1$listener[[1L]], "url"), sprintf("%s://%s", schemes[1L], name))
+    expect_identical(attr(s2$dialer[[1L]], "url"), sprintf("%s://%s", schemes[2L], name))
+    expect_identical(opt(s1$listener[[1L]], "url"), sprintf("%s://%s", schemes[1L], name))
+    expect_identical(opt(s2$dialer[[1L]], "url"), sprintf("%s://%s", schemes[2L], name))
+    expect_equal(send(s1, schemes, block = 2000), 0L)
+    expect_identical(recv(s2, block = 2000), schemes)
+    expect_equal(send(s2, name, block = 2000), 0L)
+    expect_identical(recv(s1, block = 2000), name)
+  }
+})

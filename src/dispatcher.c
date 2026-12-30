@@ -1061,7 +1061,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
     goto fail;
 
   // Listen for daemon connections
-  const char *url_str = CHAR(STRING_ELT(url, 0));
+  const char *url_str = nano_compat_url(CHAR(STRING_ELT(url, 0)));
   if (TYPEOF(tls) != NILSXP && !NANO_PTR_CHECK(tls, nano_TlsSymbol)) {
     nng_tls_config *cfg = (nng_tls_config *) NANO_PTR(tls);
     if ((xc = nng_listener_create(&listener, h->poly_sock, url_str)) ||
@@ -1077,7 +1077,7 @@ SEXP rnng_dispatcher_start(SEXP url, SEXP disp_url, SEXP tls,
   if ((xc = nng_rep0_open(&h->rep_sock)))
     goto fail_live;
 
-  const char *disp_url_str = CHAR(STRING_ELT(disp_url, 0));
+  const char *disp_url_str = nano_compat_url(CHAR(STRING_ELT(disp_url, 0)));
   if ((xc = nng_dial(h->rep_sock, disp_url_str, NULL, 0)) ||
       (xc = nng_ctx_open(&d->host_ctx, *d->rep_sock)))
     goto fail_live;

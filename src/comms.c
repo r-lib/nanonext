@@ -129,7 +129,7 @@ SEXP rnng_dial(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   nng_socket *sock = (nng_socket *) NANO_PTR(socket);
   const int start = NANO_INTEGER(autostart);
-  const char *ur = CHAR(STRING_ELT(url, 0));
+  const char *ur = nano_compat_url(CHAR(STRING_ELT(url, 0)));
 
   SEXP dialer, attr, newattr, xp;
   nng_tls_config *cfg = NULL;
@@ -216,7 +216,7 @@ SEXP rnng_listen(SEXP socket, SEXP url, SEXP tls, SEXP autostart, SEXP fail) {
 
   nng_socket *sock = (nng_socket *) NANO_PTR(socket);
   const int start = NANO_INTEGER(autostart);
-  const char *ur = CHAR(STRING_ELT(url, 0));
+  const char *ur = nano_compat_url(CHAR(STRING_ELT(url, 0)));
 
   SEXP listener, attr, newattr, xp;
   nng_tls_config *cfg = NULL;

@@ -442,6 +442,7 @@ void nano_msg_set_body(nng_msg *, nano_buf *, size_t);
 SEXP nano_unserialize(unsigned char *, const size_t, SEXP);
 SEXP nano_decode(unsigned char *, const size_t, const uint8_t, SEXP);
 SEXP nano_url_with_port(nng_url *, int);
+const char *nano_compat_url(const char *);
 void nano_encode(nano_buf *, const SEXP);
 int nano_encode_mode(const SEXP);
 uint8_t nano_matcharg(const SEXP);
