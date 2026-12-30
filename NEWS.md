@@ -1,9 +1,12 @@
 # nanonext (development version)
 
-#### Updates
+#### NNG 2 Compatibility
 
 * Adds NNG 2-compatible 'winpipe://' URLs on Windows and the 'bound-port' listener option.
 * Deprecates 'tcp-bound-port' and socket names.
+
+#### Updates
+
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.
 * `reply()` now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.
 * Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks @ColinFay, #376).
