@@ -29,6 +29,7 @@
 #      already closed (caught by valgrind runs).
 #   6. Upstream bug fix -- HTTP server reaper callback function-type mismatch
 #      (caught by clang UBSan).
+#   7. Upstream bug fix -- empty pub/sub topic comparisons (caught by UBSan).
 
 set -e
 
@@ -267,6 +268,14 @@ echo "6. HTTP server reaper callback function-type fix ..."
 patch_perl supplemental/http/http_server.c '
   s/static void http_server_fini\(nni_http_server \*\);\n\nstatic nni_reap_list/static void http_server_fini(nni_http_server *);\n\nstatic void\nhttp_server_fini_cb(void *arg)\n{\n\thttp_server_fini((nni_http_server *) arg);\n}\n\nstatic nni_reap_list/;
   s/\.rl_func   = \(nni_cb\) http_server_fini,/.rl_func   = http_server_fini_cb,/;
+'
+
+# ---------------------------------------------------------------------------
+echo "7. Empty pub/sub topic comparison fix ..."
+
+# An empty topic has a NULL buffer, which mem*() may not be passed (UBSAN).
+patch_perl sp/protocol/pubsub0/sub.c '
+  s/\t\tif \(memcmp\(topic->buf, buf, sz\) == 0\) \{/\t\tif ((sz == 0) || (memcmp(topic->buf, buf, sz) == 0)) {/g;
 '
 
 echo "=== patch_nng.sh complete ==="
