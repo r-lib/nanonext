@@ -176,6 +176,7 @@ test_that("pub/sub filters messages throughout the subscription lifecycle", {
   expect_equal(send(pub, c("topic", "three"), mode = "raw", block = 5000L), 0L)
   expect_equal(as.integer(recv(sub, "character", block = 50L)), 5L)
   subscribe(sub)
+  subscribe(sub)
   expect_equal(send(pub, c("anything", "four"), mode = "raw", block = 5000L), 0L)
   expect_identical(recv(sub, "character", block = 5000L), c("anything", "four"))
   unsubscribe(sub)

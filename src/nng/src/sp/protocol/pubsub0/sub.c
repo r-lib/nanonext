@@ -430,7 +430,7 @@ sub0_ctx_subscribe(void *arg, const void *buf, size_t sz, nni_type t)
 		if (topic->len != sz) {
 			continue;
 		}
-		if (memcmp(topic->buf, buf, sz) == 0) {
+		if ((sz == 0) || (memcmp(topic->buf, buf, sz) == 0)) {
 			nni_mtx_unlock(&sock->lk);
 			return (0);
 		}
@@ -467,7 +467,7 @@ sub0_ctx_unsubscribe(void *arg, const void *buf, size_t sz, nni_type t)
 		if (topic->len != sz) {
 			continue;
 		}
-		if (memcmp(topic->buf, buf, sz) == 0) {
+		if ((sz == 0) || (memcmp(topic->buf, buf, sz) == 0)) {
 			break;
 		}
 	}
