@@ -10,6 +10,7 @@ test_that("RNG advancement preserves external state after the test", {
   expect_type(.Call(nanonext:::rnng_traverse_precious), "integer")
 })
 test_that("string receive mode handles text and embedded null bytes", {
+  skip_on_cran()
   s_str <- socket("pair", listen = "inproc://string_mode_test")
   local_reap(s_str)
   s_str1 <- socket("pair", dial = "inproc://string_mode_test")

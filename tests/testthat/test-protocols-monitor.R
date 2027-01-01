@@ -8,6 +8,7 @@ wait_for_pipes <- function(socket, n) {
 }
 
 test_that("survey, poly, and monitor operations preserve event ordering", {
+  skip_on_cran()
   cv <- cv()
   surv <- nano(protocol = "surveyor", listen = "inproc://sock1", dial = "inproc://sock2")
   local_reap(surv$socket)

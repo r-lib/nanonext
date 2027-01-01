@@ -1,4 +1,5 @@
 test_that("HTTP clients, sessions, and stream constructors handle responses and errors", {
+  skip_on_cran()
   expect_type(ncurl("http://www.cam.ac.uk/"), "list")
   expect_type(res <- ncurl("http://www.cam.ac.uk/", follow = FALSE, response = TRUE), "list")
   if (res$status == 301L) {
@@ -192,6 +193,7 @@ test_that("version, error, timing, URL, random, and status utilities retain thei
   }
 })
 test_that("external echo WebSocket supports synchronous and asynchronous messaging", {
+  skip_on_cran()
   s <- tryCatch(stream(dial = "wss://echo.websocket.org/", textframes = TRUE), error = function(e) {
     NULL
   })

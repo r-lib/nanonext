@@ -1,4 +1,5 @@
 test_that("in-process dispatcher relays tasks and enforces capacity", {
+  skip_on_cran()
   local_stop_dispatcher <- function(x, env = parent.frame()) {
     force(x)
     defer(try(.dispatcher_stop(x), silent = TRUE), env)

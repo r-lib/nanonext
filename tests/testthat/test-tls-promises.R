@@ -9,19 +9,13 @@ test_that("invalid PEM inputs produce TLS configuration errors", {
   expect_snapshot(tls_config(server = c(pem, pem)), error = TRUE)
 })
 test_that("TLS certificates support network clients and local sockets", {
+  skip_on_cran()
   local_close <- function(x, env = parent.frame()) {
     force(x)
     defer(suppressWarnings(try(close(x), silent = TRUE)), env)
   }
-  expect_type(cert <- write_cert(cn = "127.0.0.1"), "list")
-  expect_equal(length(cert), 2L)
-  expect_type(cert[[1L]], "character")
-  expect_identical(names(cert), c("server", "client"))
-  expect_type(tls_config(auth = FALSE), "externalptr")
-  expect_type(tls_config(auth = TRUE), "externalptr")
-  expect_type(tls <- tls_config(client = cert$client), "externalptr")
-  expect_s3_class(tls, "tlsConfig")
-  expect_type(capture.output(print(tls)), "character")
+  cert <- write_cert(cn = "127.0.0.1")
+  tls <- tls_config(client = cert$client)
   expect_s3_class(ncurl("https://www.cam.ac.uk/", tls = tls)$status, "errorValue")
   expect_s3_class(call_aio(ncurl_aio("https://www.cam.ac.uk/", tls = tls))$data, "errorValue")
   expect_snapshot(ncurl_session("https://www.cam.ac.uk/", tls = cert$client), error = TRUE)
@@ -33,6 +27,17 @@ test_that("TLS certificates support network clients and local sockets", {
   if (is_ncurl_session(sess)) {
     expect_s3_class(transact(sess)[["headers"]], "errorValue")
   }
+})
+test_that("TLS certificates support local sockets", {
+  expect_type(cert <- write_cert(cn = "127.0.0.1"), "list")
+  expect_equal(length(cert), 2L)
+  expect_type(cert[[1L]], "character")
+  expect_identical(names(cert), c("server", "client"))
+  expect_type(tls_config(auth = FALSE), "externalptr")
+  expect_type(tls_config(auth = TRUE), "externalptr")
+  expect_type(tls <- tls_config(client = cert$client), "externalptr")
+  expect_s3_class(tls, "tlsConfig")
+  expect_type(capture.output(print(tls)), "character")
   expect_type(
     s <- socket(listen = "tls+tcp://127.0.0.1:0", tls = tls_config(server = cert$server)),
     "externalptr"
@@ -71,6 +76,16 @@ test_that("Aio objects integrate with promises", {
     identity,
     identity
   )))
+  expect_equal(as.integer(close(s1)), 0L)
+  expect_equal(as.integer(close(s)), 0L)
+  run_event_loop(1000)
+  later::run_now()
+  run_event_loop(1000)
+  later::run_now()
+})
+test_that("HTTP Aio objects integrate with promises", {
+  skip_on_cran()
+  skip_if_not_installed("promises")
   expect_true(is_aio(n <- ncurl_aio("https://www.cam.ac.uk/", timeout = 3000L)))
   expect_true(promises::is.promise(promises::then(n, identity, identity)))
   expect_true(promises::is.promising(call_aio(n)))
@@ -80,8 +95,6 @@ test_that("Aio objects integrate with promises", {
   )))))
   run_event_loop(1000)
   later::run_now()
-  expect_equal(as.integer(close(s1)), 0L)
-  expect_equal(as.integer(close(s)), 0L)
   run_event_loop(1000)
   later::run_now()
 })
