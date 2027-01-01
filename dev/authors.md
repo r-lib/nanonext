@@ -36,14 +36,14 @@
 Source:
 [`DESCRIPTION`](https://github.com/r-lib/nanonext/blob/main/DESCRIPTION)
 
-Gao C (2026). *nanonext: Lightweight Toolkit for Messaging, Concurrency
+Gao C (2027). *nanonext: Lightweight Toolkit for Messaging, Concurrency
 and the Web*. R package version 1.10.4.9000,
 <https://nanonext.r-lib.org>.
 
     @Manual{,
       title = {nanonext: Lightweight Toolkit for Messaging, Concurrency and the Web},
       author = {Charlie Gao},
-      year = {2026},
+      year = {2027},
       note = {R package version 1.10.4.9000},
       url = {https://nanonext.r-lib.org},
     }

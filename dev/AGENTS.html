@@ -63,13 +63,13 @@
 <span id="cb1-10"><a href="#cb1-10" tabindex="-1"></a><span class="co"># Generate roxygen2 documentation</span></span>
 <span id="cb1-11"><a href="#cb1-11" tabindex="-1"></a><span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'devtools::document()'</span></span>
 <span id="cb1-12"><a href="#cb1-12" tabindex="-1"></a></span>
-<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a><span class="co"># Precompile vignettes</span></span>
+<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a><span class="co"># Precompile pkgdown articles</span></span>
 <span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a><span class="ex">Rscript</span> dev/vignettes/precompile.R</span></code></pre></div>
 <ul><li>After C or R changes, reinstall the package and restart the R session before tests. A loaded DLL masks source changes.</li>
 <li>If <code>NOT_CRAN</code> is unset, tests include child processes, fixed ports, and local servers. Set <code>NOT_CRAN=false</code> for the CRAN subset.</li>
 <li>Do not use <code>devtools::test()</code>. Its <code>load_all()</code> namespace can differ from the installed package loaded by child <code>Rscript</code> processes.</li>
 <li>Tests use testthat edition 3. Error snapshots live in <code>tests/testthat/_snaps/</code>, and CRAN does not compare messages.</li>
-<li>Edit vignette sources in <code>dev/vignettes/_*.Rmd</code>, never generated files in <code>vignettes/</code>. Precompile vignettes before <code>R CMD build</code>.</li>
+<li>Edit article sources in <code>dev/vignettes/_*.Rmd</code>, never generated files in <code>vignettes/</code>. Precompile articles before building the pkgdown site. <code>vignettes/</code> is excluded from R package builds.</li>
 </ul></div>
 <div class="section level2">
 <h2 id="source-conventions">Source Conventions<a class="anchor" aria-label="anchor" href="#source-conventions"></a></h2>

@@ -10,6 +10,9 @@
 
 ##### Updates
 
+- Vignettes are now published as [pkgdown
+  articles](https://nanonext.r-lib.org/articles/) and are no longer
+  installed with the package.
 - Caps NNG task threads at 4 to improve performance by reducing wake-ups
   and lock contention.
 - [`reply()`](https://nanonext.r-lib.org/dev/reference/reply.md) now

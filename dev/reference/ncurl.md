@@ -125,7 +125,7 @@ ncurl(
 #> 
 #> $headers
 #> $headers$Date
-#> [1] "Thu, 31 Dec 2026 20:17:47 GMT"
+#> [1] "Fri, 01 Jan 2027 20:01:57 GMT"
 #> 
 #> $headers$`Content-Type`
 #> [1] "application/json; charset=utf-8"
@@ -149,13 +149,13 @@ ncurl(
 #> [1] "DYNAMIC"
 #> 
 #> $headers$`Set-Cookie`
-#> [1] "sails.sid=s%3AfDWi8tqW64AtGEQhWQJ0X_CNCPqmjtrZ.eQKE%2BR3Ch0Gx8kt%2BuryTkXPfuD8RsDgh6VoYHr07pWs; Path=/; HttpOnly, __cf_bm=h3J4dlbx59ho2XVa6j1bK38COuDn85evPsdMR3hruYU-1798748267.375715-1.0.1.1-UUkKSGuEomQEtGX8U7dxzAtrAFURSBsim0YASKM_0yQgPq94AW1S0kbZe8SOK1cJ5mLraVapHCbfMhXOYbEr5JheERYngf7U58dErrB50aMLd7Bv1gM8r.et12LUPMWS; HttpOnly; Secure; Path=/; Domain=postman-echo.com; Expires=Thu, 31 Dec 2026 20:47:47 GMT, _cfuvid=6bbYDvYD.yrA2vIRaODOzpVAnbWp7bK2.SisJ9FCPXI-1798748267.375715-1.0.1.1-lPxXNfiNzCMrjkppib29d1N1jLNU2WPzd8iKbmINWJ4; HttpOnly; SameSite=None; Secure; Path=/; Domain=postman-echo.com"
+#> [1] "sails.sid=s%3AAKh7j99Hg5c4q92kr7jPuqUxe0Dkfr4m.%2Bd80BbepPNsmEs2yeXD1qv2l1LSHeSe2ZkA5NPRQxUE; Path=/; HttpOnly, __cf_bm=54R2hxPMMsR0IKe1H9_86BtZJy707UeB_W8hNg0K1aQ-1798833717.048495-1.0.1.1-lK12SvLr2cD2o0JvfHuwoyccTLEvAR68UHxREr_y3DqYxB..uQo.pTKU2vrBeSXHV9Smpn0xC.JcViLuoP5ccKjBUJqJUN8j3YLL0COanEL5xrV1cSJh_ZdR0_F2oh7o; HttpOnly; Secure; Path=/; Domain=postman-echo.com; Expires=Fri, 01 Jan 2027 20:31:57 GMT, _cfuvid=Co5o0pZ132dzZftjkxDPTH2QRXfXOj6_qH1IfMjS3vQ-1798833717.048495-1.0.1.1-sZeWaH4gulNH1MFznYyuK3xwlCs.zE.N6U_AnWMavAY; HttpOnly; SameSite=None; Secure; Path=/; Domain=postman-echo.com"
 #> 
 #> $headers$Server
 #> [1] "cloudflare"
 #> 
 #> $headers$`CF-RAY`
-#> [1] "a72bf83f18a0efac-PDX"
+#> [1] "a7341e6b8a929b4f-MSP"
 #> 
 #> 
 #> $data
@@ -191,7 +191,7 @@ ncurl(
 #> 
 #> $headers
 #> $headers$date
-#> [1] "Thu, 31 Dec 2026 20:17:47 GMT"
+#> [1] "Fri, 01 Jan 2027 20:01:57 GMT"
 #> 
 #> $headers$`content-type`
 #> [1] "application/json; charset=utf-8"

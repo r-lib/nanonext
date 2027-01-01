@@ -5,7 +5,7 @@
 **nanonext** provides bindings to NNG (Nanomsg Next Gen), a
 high-performance messaging library for building distributed systems.
 
-This is a cheatsheet. Refer to the other vignettes for detailed
+This is a cheatsheet. Refer to the other articles for detailed
 introductions:
 
 - [Messaging and Async

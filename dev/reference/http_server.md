@@ -74,9 +74,9 @@ or list of handlers for this function. A complete example ships with the
 package at
 `system.file("examples", "server-yml", package = "nanonext")`.
 
-See
-[`vignette("v04-web", package = "nanonext")`](https://nanonext.r-lib.org/dev/articles/v04-web.md)
-for the full specification of the supported fields.
+See the [Web Toolkit
+article](https://nanonext.r-lib.org/articles/v04-web.html) for the full
+specification of the supported fields.
 
 ## Examples
 

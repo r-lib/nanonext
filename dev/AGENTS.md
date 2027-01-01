@@ -19,7 +19,7 @@ R CMD build . && R CMD check nanonext_*.tar.gz
 # Generate roxygen2 documentation
 Rscript -e 'devtools::document()'
 
-# Precompile vignettes
+# Precompile pkgdown articles
 Rscript dev/vignettes/precompile.R
 ```
 
@@ -31,8 +31,9 @@ Rscript dev/vignettes/precompile.R
   from the installed package loaded by child `Rscript` processes.
 - Tests use testthat edition 3. Error snapshots live in
   `tests/testthat/_snaps/`, and CRAN does not compare messages.
-- Edit vignette sources in `dev/vignettes/_*.Rmd`, never generated files
-  in `vignettes/`. Precompile vignettes before `R CMD build`.
+- Edit article sources in `dev/vignettes/_*.Rmd`, never generated files
+  in `vignettes/`. Precompile articles before building the pkgdown site.
+  `vignettes/` is excluded from R package builds.
 
 ## Source Conventions
 

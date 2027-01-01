@@ -39,9 +39,9 @@ Guide to the supported transports for dialers and listeners:
 Guide to the options that can be inspected and set using:
 [opt](https://nanonext.r-lib.org/dev/reference/opt.md) / opt\<-
 
-## Reference Manual
+## Quick Reference
 
-[`vignette("nanonext", package = "nanonext")`](https://nanonext.r-lib.org/dev/articles/nanonext.md)
+<https://nanonext.r-lib.org/articles/nanonext.html>
 
 ## Conceptual overview
 
