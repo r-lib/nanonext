@@ -131,7 +131,7 @@ if (is_ncurl_session(s)) transact(s)
 #> 
 #> $headers
 #> $headers$date
-#> [1] "Fri, 01 Jan 2027 20:01:58 GMT"
+#> [1] "Fri, 01 Jan 2027 22:51:41 GMT"
 #> 
 #> 
 #> $data
