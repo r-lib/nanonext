@@ -59,8 +59,8 @@ options:
 or list of handlers for this function. A complete example ships with the
 package at \code{system.file("examples", "server-yml", package = "nanonext")}.
 
-See \code{vignette("v04-web", package = "nanonext")} for the full specification
-of the supported fields.
+See the \href{https://nanonext.r-lib.org/articles/v04-web.html}{Web Toolkit article}
+for the full specification of the supported fields.
 }
 
 \examples{

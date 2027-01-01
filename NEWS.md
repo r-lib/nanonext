@@ -7,6 +7,7 @@
 
 #### Updates
 
+* Vignettes are now published as [pkgdown articles](https://nanonext.r-lib.org/articles/) and are no longer installed with the package.
 * Caps NNG task threads at 4 to improve performance by reducing wake-ups and lock contention.
 * `reply()` now reliably sends the documented NUL byte when execution fails, rather than an uninitialized raw byte.
 * Fixes promises occasionally never resolving when an Aio completes while its promise is being created (thanks @ColinFay, #376).
