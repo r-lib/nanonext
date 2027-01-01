@@ -1,9 +1,5 @@
 ---
 title: "nanonext - Web Toolkit"
-vignette: >
-  %\VignetteIndexEntry{nanonext - Web Toolkit}
-  %\VignetteEngine{litedown::vignette}
-  %\VignetteEncoding{UTF-8}
 ---
 
 

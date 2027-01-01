@@ -37,9 +37,9 @@
 #' Guide to the options that can be inspected and set using: [opt] /
 #' [opt<-]
 #'
-#' @section Reference Manual:
+#' @section Quick Reference:
 #'
-#' `vignette("nanonext", package = "nanonext")`
+#' <https://nanonext.r-lib.org/articles/nanonext.html>
 #'
 #' @section Conceptual overview:
 #'

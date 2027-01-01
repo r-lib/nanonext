@@ -39,13 +39,10 @@ Depends:
     R (>= 3.6)
 Suggests: 
     later,
-    litedown,
     secretbase (>= 1.4.0),
     testthat (>= 3.3.0)
 Enhances:
     promises
-VignetteBuilder: 
-    litedown
 Biarch: true
 Config/build/compilation-database: true
 Config/Needs/website: tidyverse/tidytemplate

@@ -1,9 +1,5 @@
 ---
 title: "nanonext - Configuration and Security"
-vignette: >
-  %\VignetteIndexEntry{nanonext - Configuration and Security}
-  %\VignetteEngine{litedown::vignette}
-  %\VignetteEncoding{UTF-8}
 ---
 
 ```{r}

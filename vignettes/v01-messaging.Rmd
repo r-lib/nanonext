@@ -1,9 +1,5 @@
 ---
 title: "nanonext - Messaging and Async I/O"
-vignette: >
-  %\VignetteIndexEntry{nanonext - Messaging and Async I/O}
-  %\VignetteEngine{litedown::vignette}
-  %\VignetteEncoding{UTF-8}
 ---
 
 

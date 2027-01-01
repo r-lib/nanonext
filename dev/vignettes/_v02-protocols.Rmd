@@ -1,9 +1,5 @@
 ---
 title: "nanonext - Scalability Protocols"
-vignette: >
-  %\VignetteIndexEntry{nanonext - Scalability Protocols}
-  %\VignetteEngine{litedown::vignette}
-  %\VignetteEncoding{UTF-8}
 ---
 
 ```{r}

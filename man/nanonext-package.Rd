@@ -45,10 +45,10 @@ Guide to the options that can be inspected and set using: \link{opt} /
 \link{opt<-}
 }
 
-\section{Reference Manual}{
+\section{Quick Reference}{
 
 
-\code{vignette("nanonext", package = "nanonext")}
+\url{https://nanonext.r-lib.org/articles/nanonext.html}
 }
 
 \section{Conceptual overview}{

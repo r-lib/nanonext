@@ -1,16 +1,12 @@
 ---
 title: "nanonext - Quick Reference"
-vignette: >
-  %\VignetteIndexEntry{nanonext - Quick Reference}
-  %\VignetteEngine{litedown::vignette}
-  %\VignetteEncoding{UTF-8}
 ---
 
 ## Core Concepts
 
 **nanonext** provides bindings to NNG (Nanomsg Next Gen), a high-performance messaging library for building distributed systems.
 
-This is a cheatsheet. Refer to the other vignettes for detailed introductions:
+This is a cheatsheet. Refer to the other articles for detailed introductions:
 
 - [Messaging and Async I/O](v01-messaging.html) - cross-language exchange, async operations, synchronisation
 - [Scalability Protocols](v02-protocols.html) - req/rep, pub/sub, surveyor/respondent
